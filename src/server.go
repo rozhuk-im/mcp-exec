@@ -140,6 +140,7 @@ type CommandLineFlags struct {
 	User    string // --user
 	Group   string // --group
 	PIDFile string // --pidfile
+	Daemon  *bool  // --daemon — a pointer because an unset switch has no opinion: nil leaves what the env or the file settled
 }
 
 var CliFlags CommandLineFlags
@@ -530,6 +531,9 @@ func LoadConfig(explicitPath string) error {
 	}
 	if CliFlags.PIDFile != "" {
 		Cfg.PIDFile = CliFlags.PIDFile
+	}
+	if CliFlags.Daemon != nil {
+		Cfg.Daemon = *CliFlags.Daemon
 	}
 
 	return nil

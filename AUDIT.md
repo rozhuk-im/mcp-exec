@@ -809,15 +809,17 @@ the order they are called in, not a run of them.
 The precedence order the README has stated since the start — flag > env > file > defaults —
 was true for two of those three, and about the *path* of the file rather than its contents:
 `--config` chose the file, everything else arrived through `MCP_EXEC_*` or through the file
-itself. Three flags now carry settings of their own: `--user` and `--group` for the two
-settings of section 19, which until now had a section and an env var but no flag, and
-`--pidfile` for a new setting — `[server] pidfile`, with `MCP_EXEC_PIDFILE` as its env
-override. `main` parses the flags and hands what it parsed to the package (`CliFlags`, the
-command-line part of the config, written before `Run` is called), and `LoadConfig` applies it
-last — after the file and after the env overrides — which is what makes the order the README
-states true for settings, not only for the path of the file. A flag that was not given says
-nothing: it leaves whatever the env or the file settled. A daemonized server reads them again
-in the child, since the re-exec passes the whole command line on.
+itself. Four flags now carry settings of their own: `--user` and `--group` for the two settings
+of section 19, which until now had a section and an env var but no flag, `--pidfile` for a new
+setting — `[server] pidfile`, with `MCP_EXEC_PIDFILE` as its env override — and `--daemon` for
+daemon mode, which had a section and an env var like the rest but no flag either. `main` parses
+the flags and hands what it parsed to the package (`CliFlags`, the command-line part of the
+config, written before `Run` is called), and `LoadConfig` applies it last — after the file and
+after the env overrides — which is what makes the order the README states true for settings, not
+only for the path of the file. A flag that was not given says nothing: it leaves whatever the env
+or the file settled, and a switch has no opinion until it is written — a written `--daemon false`
+is an opinion too, and `flag.Visit` is what `main` uses to tell the two apart. A daemonized
+server reads them again in the child, since the re-exec passes the whole command line on.
 
 The pid file is the process ID the server leaves behind for an init script, a start-stop tool
 or systemd's `PIDFile=` to read: written at startup, taken back at shutdown. Where it is
@@ -834,26 +836,29 @@ that it can still log.
 
 Changed:
 
-- `cmd/mcp-exec/main.go` — `--user`, `--group` and `--pidfile`, handed to the package before
-  `Run` is called;
-- `src/server.go` — `CommandLineFlags`/`CliFlags` next to `Cfg`, the three applied at the end
-  of `LoadConfig`, `PIDFile` in `Config`, the `pidfile` key in the `[server]` section of
-  `setConfigValue`, `MCP_EXEC_PIDFILE` in the env block, the write in `Run` after the logger,
-  and the removal and `closeLogging()` as the two defers that end it;
+- `cmd/mcp-exec/main.go` — `--user`, `--group`, `--pidfile` and `--daemon`, handed to the
+  package before `Run` is called, the switch among them through `flag.Visit`, so that only a
+  written one is handed over;
+- `src/server.go` — `CommandLineFlags`/`CliFlags` next to `Cfg`, the four applied at the end of
+  `LoadConfig` (the daemon one a `*bool`, so that an unwritten switch has no opinion), `PIDFile`
+  in `Config`, the `pidfile` key in the `[server]` section of `setConfigValue`,
+  `MCP_EXEC_PIDFILE` in the env block, the write in `Run` after the logger, and the removal and
+  `closeLogging()` as the two defers that end it;
 - `src/pidfile.go` — new: `WritePIDFile()` and `RemovePIDFile()`, exported for the tests the
   way the other helpers the black-box suite reaches for are exported;
-- `tests/pidfile_test.go` — new, nine tests: the section, the env override, the flag beating
-  both, flags not given leaving what the env and the file settled, the write and the take-back
-  round trip, an empty setting writing nothing, a file holding another process's ID left
-  alone, a path it cannot write refused, and `Run` stopping on it — over stdio, so no port and
-  no log file are involved;
+- `tests/pidfile_test.go` — new, ten tests: the section, the env override, the flag beating
+  both, flags not given leaving what the env and the file settled, the daemon switch beating both
+  with a written `false` counted as an opinion, the write and the take-back round trip, an empty
+  setting writing nothing, a file holding another process's ID left alone, a path it cannot write
+  refused, and `Run` stopping on it — over stdio, so no port and no log file are involved;
 - `README.md` — the two feature bullets, the flag example in Quick Start, the `[server]`
-  example, the flag table and the note under it, the env table row and the sentence above it,
-  and the daemon-mode note; `mcp-exec.ini`, `mcp-exec.default` — the new key, left at its
-  default, and the precedence line of the INI header.
+  example, the flag table — four settings flags now — and the note under it, the env table row
+  and the sentence above it, and the daemon-mode note; `mcp-exec.ini`, `mcp-exec.default` — the
+  new key, left at its default, the precedence line of the INI header and the daemon comments;
+  AUDIT.md — section 20, the header list, the file list and the requirements table.
 
 Build and tests were run on this machine (go1.27.4, freebsd/amd64): `go build ./...`,
-`go vet ./...` — no remarks; `go test ./...` — all tests green (84 now, nine of them the new
+`go vet ./...` — no remarks; `go test ./...` — all tests green (85 now, ten of them the new
 file); `gofmt -l` — empty. Cross-target `go build` — windows/amd64, darwin/arm64,
 linux/amd64, linux/arm64, freebsd/arm64, netbsd/amd64, openbsd/amd64, dragonfly/amd64 — all
 compile, and so do aix/ppc64 and solaris/amd64. Checked end-to-end on this machine: a config
@@ -865,4 +870,8 @@ gone after SIGTERM; the env override winning when the flag is not given; `daemon
 the flag surviving the re-exec and the file holding the child's ID, not the parent's; a file
 rewritten with another ID left alone at shutdown, with the message saying so; and
 `--pidfile /no-such-dir/x.pid` stopping the startup with the message naming the setting it
-refused, exit code 1.
+refused, exit code 1. For the switch: the file and the env var both saying false and `--daemon`
+written — the parent forks and exits, the child writes the pid file the flag named and its own
+ID in it, and the file is gone after SIGTERM — and both saying true and `--daemon false`
+written — the process stays where it started, which is the flag answering, not an unwritten
+switch defaulting.

@@ -11,11 +11,13 @@ import (
 )
 
 // Tests for the pid file and for the command line as the top of the precedence order:
-// [server] pidfile, MCP_EXEC_PIDFILE as its env override and --pidfile, and --user and
-// --group for the two settings that already had a section and an env var. main parses
-// the flags and LoadConfig applies what it parsed last, so the tests hand LoadConfig
-// the same values main would hand it — package main is not a test package. The
-// writing and the taking back are here too, as far as they go without a platform call.
+// [server] pidfile, MCP_EXEC_PIDFILE as its env override and --pidfile, --user and --group
+// for the two settings that already had a section and an env var, and --daemon for the
+// switch — an unwritten switch has no opinion, so it must not reset what the env or the
+// file settled. main parses the flags and LoadConfig applies what it parsed last, so the
+// tests hand LoadConfig the same values main would hand it — package main is not a test
+// package. The writing and the taking back are here too, as far as they go without a
+// platform call.
 
 // cliFlagsForTest pins the process-wide flag values for one test and restores them
 // afterwards (the tests share them, as they share the config).
@@ -64,15 +66,18 @@ func TestEnvPidfileOverridesTheSection(t *testing.T) {
 
 func TestCommandLineBeatsEnvAndFile(t *testing.T) {
 	configForTest(t)
+	daemonFlag := true
 	cliFlagsForTest(t, mcpxec.CommandLineFlags{
 		User:    "flag-user",
 		Group:   "flag-group",
 		PIDFile: "/var/run/flag.pid",
+		Daemon:  &daemonFlag,
 	})
 	t.Setenv("MCP_EXEC_USER", "env-user")
 	t.Setenv("MCP_EXEC_GROUP", "env-group")
 	t.Setenv("MCP_EXEC_PIDFILE", "/var/run/env.pid")
-	path := iniFile(t, "[server]\npidfile = /var/run/section.pid\n\n[security]\nuser = section-user\ngroup = section-group\n")
+	t.Setenv("MCP_EXEC_DAEMON", "false")
+	path := iniFile(t, "[server]\npidfile = /var/run/section.pid\ndaemon = false\n\n[security]\nuser = section-user\ngroup = section-group\n")
 
 	if err := mcpxec.LoadConfig(path); err != nil {
 		t.Fatalf("load config: %v", err)
@@ -86,14 +91,33 @@ func TestCommandLineBeatsEnvAndFile(t *testing.T) {
 	if mcpxec.Cfg.PIDFile != "/var/run/flag.pid" {
 		t.Errorf("--pidfile is the top of the order, got %q", mcpxec.Cfg.PIDFile)
 	}
+	if !mcpxec.Cfg.Daemon {
+		t.Errorf("--daemon is the top of the order, got %v", mcpxec.Cfg.Daemon)
+	}
+}
+
+func TestDaemonFlagFalseIsAnOpinionToo(t *testing.T) {
+	configForTest(t)
+	daemonFalse := false
+	cliFlagsForTest(t, mcpxec.CommandLineFlags{Daemon: &daemonFalse})
+	t.Setenv("MCP_EXEC_DAEMON", "true")
+	path := iniFile(t, "[server]\ndaemon = true\n")
+
+	if err := mcpxec.LoadConfig(path); err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if mcpxec.Cfg.Daemon {
+		t.Errorf("a switch written as false is an opinion too, got %v", mcpxec.Cfg.Daemon)
+	}
 }
 
 func TestFlagsNotGivenLeaveWhatTheEnvOrTheFileSettled(t *testing.T) {
 	configForTest(t)
 	cliFlagsForTest(t, mcpxec.CommandLineFlags{})
 	t.Setenv("MCP_EXEC_USER", "env-user")
-	t.Setenv("MCP_EXEC_PIDFILE", "") // the file decides the group and the pid file here
-	path := iniFile(t, "[server]\npidfile = /var/run/section.pid\n\n[security]\nuser = section-user\ngroup = section-group\n")
+	t.Setenv("MCP_EXEC_PIDFILE", "") // pin the env overrides — the file settles the rest
+	t.Setenv("MCP_EXEC_DAEMON", "")
+	path := iniFile(t, "[server]\npidfile = /var/run/section.pid\ndaemon = true\n\n[security]\nuser = section-user\ngroup = section-group\n")
 
 	if err := mcpxec.LoadConfig(path); err != nil {
 		t.Fatalf("load config: %v", err)
@@ -106,6 +130,9 @@ func TestFlagsNotGivenLeaveWhatTheEnvOrTheFileSettled(t *testing.T) {
 	}
 	if mcpxec.Cfg.PIDFile != "/var/run/section.pid" {
 		t.Errorf("the same for the pid file, got %q", mcpxec.Cfg.PIDFile)
+	}
+	if !mcpxec.Cfg.Daemon {
+		t.Errorf("a switch that was not given must not touch what the file settled, got %v", mcpxec.Cfg.Daemon)
 	}
 }
 

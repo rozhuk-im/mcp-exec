@@ -49,8 +49,8 @@ clients out, not the client you already trust.
   spelling a client shows a human
 - **Multiple Transport Modes**: HTTP, HTTPS, Unix domain socket, or stdio
 - **Flexible Configuration**: INI format configuration file with environment variable
-  overrides and command-line flags (`--config`, `--user`, `--group`, `--pidfile`;
-  precedence: flag > env > file > defaults)
+  overrides and command-line flags (`--config`, `--user`, `--group`, `--pidfile`,
+  `--daemon`; precedence: flag > env > file > defaults)
 - **Per-Tool Switches** (`[tools]` section): every tool can be switched on or off; a
   tool that is switched off is not announced through `tools/list` and a direct call to
   it is refused (`MCP_EXEC_DISABLED_TOOLS` is the env override for the section)
@@ -243,12 +243,14 @@ edit_file = true
 | `--user <name\|id>` | User to drop to before serving — a name or a numeric ID (unix platforms) |
 | `--group <name\|id>` | Group to drop to before serving — a name or a numeric ID (unix platforms) |
 | `--pidfile <path>` | Write the process ID to this file at startup and take it back at shutdown |
+| `--daemon` | Run as daemon — re-exec + setsid; a switch, so only a written one has an opinion |
 | `--version` | Print version and exit |
 | `--help` | Print usage and exit |
 
 A flag is the top of the precedence order: what one carries beats `MCP_EXEC_*` and beats
 the file the flag itself points at, and a flag that was not given says nothing — it
-leaves whatever the env or the file settled.
+leaves whatever the env or the file settled. `--daemon` is a switch, so it has an opinion
+only when it is written — and a written `--daemon false` is an opinion too.
 
 ### Environment Variables
 

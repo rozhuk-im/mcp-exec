@@ -18,6 +18,7 @@ func main() {
 	runAsUser := flag.String("user", "", "User to drop to before serving — a name from the system database or a numeric ID (unix platforms)")
 	runAsGroup := flag.String("group", "", "Group to drop to before serving — a name from the system database or a numeric ID (unix platforms)")
 	pidFile := flag.String("pidfile", "", "Write the process ID to this file (empty = no pid file)")
+	runAsDaemon := flag.Bool("daemon", false, "Run as daemon — re-exec + setsid (true/false)")
 	flag.Parse()
 
 	if *showVersion {
@@ -25,13 +26,19 @@ func main() {
 		return
 	}
 
-	// what the three flags carried, for the library — LoadConfig applies them last, over
-	// the env and the config file; a flag that was not given says nothing
+	// what the flags carried, for the library — LoadConfig applies them last, over the
+	// env and the config file; a flag that was not given says nothing, and for a switch
+	// "not given" is not the same as "false", so only a written one is handed over
 	mcpxec.CliFlags = mcpxec.CommandLineFlags{
 		User:    *runAsUser,
 		Group:   *runAsGroup,
 		PIDFile: *pidFile,
 	}
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "daemon" {
+			mcpxec.CliFlags.Daemon = runAsDaemon
+		}
+	})
 
 	if err := mcpxec.Run(version, *configPath); err != nil {
 		fmt.Fprintln(os.Stderr, "mcp-exec:", err)

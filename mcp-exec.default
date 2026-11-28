@@ -24,7 +24,8 @@ MCP_EXEC_LOG_FILE=/var/log/mcp-exec.log
 MCP_EXEC_MAX_REQ_SIZE=1048576
 MCP_EXEC_MAX_RESP_SIZE=10485760
 
-# Daemon mode (re-exec + setsid on unix; stdout logging is lost when daemonized)
+# Daemon mode (re-exec + setsid on unix; stdout logging is lost when daemonized;
+# --daemon on the command line is the same setting)
 MCP_EXEC_DAEMON=false
 
 # Process ID file — written at startup and taken back at shutdown, and only while it
