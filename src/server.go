@@ -30,6 +30,7 @@ import (
 // (parsed by the manual INI reader in setConfigValue, not by struct tags)
 type Config struct {
 	Daemon        bool     // [server] daemon
+	PIDFile       string   // [server] pidfile — the process ID file: written at startup, taken back at shutdown (empty = none)
 	LogMode       string   // [logging] mode — file, syslog, stdout
 	LogFile       string   // [logging] file
 	SyslogTag     string   // [logging] syslog_tag
@@ -129,6 +130,20 @@ type InputSchema struct {
 // Cfg is the process-wide configuration used by handlers and transport code.
 var Cfg Config
 
+// CliFlags are the values the command line carried — the top of the precedence order,
+// so LoadConfig applies them last, after the file and after MCP_EXEC_*: flags > env >
+// file > defaults. A flag that was not given says nothing: it leaves the value the env
+// or the file settled. The entrypoint in cmd/mcp-exec writes this before calling Run, and
+// a daemonized server fills it again in the child, the re-exec passing the whole command
+// line on.
+type CommandLineFlags struct {
+	User    string // --user
+	Group   string // --group
+	PIDFile string // --pidfile
+}
+
+var CliFlags CommandLineFlags
+
 var (
 	logger       *log.Logger
 	syslogWriter io.WriteCloser // the syslog connection, while the syslog mode is in charge
@@ -179,10 +194,20 @@ func Run(version, configPath string) error {
 	if err := SetupLogger(); err != nil {
 		return fmt.Errorf("failed to setup logger: %w", err)
 	}
+	defer closeLogging() // the writer is closed on the way out of Run now, whatever the way out was
 
 	logPrintf("mcp-exec %s starting...", appVersion)
 	logPrintf("Transport: %s", Cfg.Transport)
 	logPrintf("Server name: %s", ServerName())
+
+	// The pid file is written here — after the daemon fork, so it holds the ID of the
+	// process that serves, and before the credentials drop, so a root-owned directory is
+	// still a directory this process can create a file in. The defer above takes it back
+	// on the way out.
+	if err := WritePIDFile(); err != nil {
+		return err
+	}
+	defer RemovePIDFile()
 
 	// Graceful shutdown on SIGINT/SIGTERM (SIGHUP additionally on unix)
 	ctx, stop := signal.NotifyContext(context.Background(), PlatformSignals()...)
@@ -241,7 +266,6 @@ func Run(version, configPath string) error {
 	}
 
 	logPrintf("mcp-exec stopped")
-	closeLogging()
 	return nil
 }
 
@@ -337,7 +361,9 @@ func serveWithShutdown(ctx context.Context, srv *http.Server, ln net.Listener, t
 
 // LoadConfig loads the INI configuration file (if present) and applies
 // MCP_EXEC_* environment variable overrides. explicitPath comes from the
-// --config flag and takes precedence over MCP_EXEC_CONFIG and the default path.
+// --config flag and takes precedence over MCP_EXEC_CONFIG and the default path. The
+// rest of the command line is the top of the precedence order as well: what main parsed
+// into CliFlags is applied after the env overrides — flags > env > file > defaults.
 func LoadConfig(explicitPath string) error {
 	// Default values
 	Cfg.Port = DefaultPort
@@ -462,6 +488,9 @@ func LoadConfig(explicitPath string) error {
 	if daemon := os.Getenv("MCP_EXEC_DAEMON"); daemon != "" {
 		Cfg.Daemon = ParseBool(daemon)
 	}
+	if pidFile := os.Getenv("MCP_EXEC_PIDFILE"); pidFile != "" {
+		Cfg.PIDFile = pidFile
+	}
 	if logMode := os.Getenv("MCP_EXEC_LOG_MODE"); logMode != "" {
 		Cfg.LogMode = logMode
 	}
@@ -488,6 +517,19 @@ func LoadConfig(explicitPath string) error {
 				Cfg.Tools[name] = false
 			}
 		}
+	}
+
+	// The command line comes last, because it is the top of the precedence order:
+	// flags > env > file > defaults. A flag that was not given says nothing and leaves
+	// whatever the env or the file settled.
+	if CliFlags.User != "" {
+		Cfg.RunAsUser = CliFlags.User
+	}
+	if CliFlags.Group != "" {
+		Cfg.RunAsGroup = CliFlags.Group
+	}
+	if CliFlags.PIDFile != "" {
+		Cfg.PIDFile = CliFlags.PIDFile
 	}
 
 	return nil
@@ -641,6 +683,8 @@ func setConfigValue(section, key, value string) error {
 			Cfg.AuthKeys = value
 		case "daemon":
 			Cfg.Daemon = ParseBool(value)
+		case "pidfile":
+			Cfg.PIDFile = value
 		}
 	case "logging":
 		switch key {

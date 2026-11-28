@@ -15,11 +15,22 @@ func main() {
 	// Command line flags take precedence over env vars and the config file
 	configPath := flag.String("config", "", "Path to INI configuration file")
 	showVersion := flag.Bool("version", false, "Print version and exit")
+	runAsUser := flag.String("user", "", "User to drop to before serving — a name from the system database or a numeric ID (unix platforms)")
+	runAsGroup := flag.String("group", "", "Group to drop to before serving — a name from the system database or a numeric ID (unix platforms)")
+	pidFile := flag.String("pidfile", "", "Write the process ID to this file (empty = no pid file)")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Println("mcp-exec", version)
 		return
+	}
+
+	// what the three flags carried, for the library — LoadConfig applies them last, over
+	// the env and the config file; a flag that was not given says nothing
+	mcpxec.CliFlags = mcpxec.CommandLineFlags{
+		User:    *runAsUser,
+		Group:   *runAsGroup,
+		PIDFile: *pidFile,
 	}
 
 	if err := mcpxec.Run(version, *configPath); err != nil {

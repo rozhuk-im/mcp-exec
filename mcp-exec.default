@@ -27,6 +27,10 @@ MCP_EXEC_MAX_RESP_SIZE=10485760
 # Daemon mode (re-exec + setsid on unix; stdout logging is lost when daemonized)
 MCP_EXEC_DAEMON=false
 
+# Process ID file — written at startup and taken back at shutdown, and only while it
+# still holds this process's own ID (empty = no pid file; --pidfile is the same setting)
+MCP_EXEC_PIDFILE=
+
 # Chroot (optional - leave empty to disable; Linux and the BSDs —
 # FreeBSD/DragonFlyBSD/OpenBSD/NetBSD — need root/privileges)
 MCP_EXEC_CHROOT=
@@ -35,7 +39,8 @@ MCP_EXEC_CHROOT=
 # database or a plain numeric ID). The drop is the last thing before the transport
 # serves, so a privileged port and a root-owned log file stay possible. Only root
 # can change credentials, so a process that is not root can only ask for what it
-# already is — leave empty to stay who you are
+# already is — leave empty to stay who you are; --user and --group are the same two
+# settings, and a flag is the top of the precedence order
 MCP_EXEC_USER=
 MCP_EXEC_GROUP=
 

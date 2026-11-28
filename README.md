@@ -49,7 +49,8 @@ clients out, not the client you already trust.
   spelling a client shows a human
 - **Multiple Transport Modes**: HTTP, HTTPS, Unix domain socket, or stdio
 - **Flexible Configuration**: INI format configuration file with environment variable
-  overrides and a `--config` command-line flag (precedence: flag > env > file > defaults)
+  overrides and command-line flags (`--config`, `--user`, `--group`, `--pidfile`;
+  precedence: flag > env > file > defaults)
 - **Per-Tool Switches** (`[tools]` section): every tool can be switched on or off; a
   tool that is switched off is not announced through `tools/list` and a direct call to
   it is refused (`MCP_EXEC_DISABLED_TOOLS` is the env override for the section)
@@ -71,6 +72,9 @@ clients out, not the client you already trust.
   the original permissions
 - **Multiple Logging Options**: stdout, file, or syslog (syslog is not supported on Windows)
 - **Daemon Mode**: re-exec + setsid; graceful shutdown on SIGINT/SIGTERM (+SIGHUP on unix)
+- **PID File**: `pidfile` — the process ID is written at startup and taken back at
+  shutdown; it is written after the daemon fork, so it holds the ID of the process that
+  serves, and only while it still holds that ID of its own
 - **Portability**: builds and runs natively on Linux, FreeBSD, DragonFly BSD, OpenBSD,
   NetBSD, macOS and Windows (see the platform matrix)
 - **Minimal Dependencies**: Pure Go implementation with standard library only
@@ -115,6 +119,10 @@ go build -o mcp-exec ./cmd/mcp-exec
 
 # Explicit config file
 ./mcp-exec --config /etc/mcp-exec/mcp-exec.ini
+
+# Command-line flags — the top of the precedence order, so these win over MCP_EXEC_* and
+# over the file the --config flag points at
+./mcp-exec --config /etc/mcp-exec/mcp-exec.ini --user mcp-exec --group mcp-exec --pidfile /run/mcp-exec.pid
 
 # Print version / usage
 ./mcp-exec --version
@@ -165,6 +173,13 @@ auth_keys = your-secret-api-key-here
 ; Run as daemon (true/false). Daemonized via re-exec + setsid;
 ; log mode "stdout" loses output in daemon mode, use file/syslog.
 daemon = false
+
+; Process ID file — the ID is written at startup and taken back at shutdown, and only
+; while the file still holds this process's own ID. Written after the daemon fork and
+; before the credentials drop, so it holds the ID of the process that serves and a
+; root-owned directory is still a directory the server can write into. Give every
+; instance its own path — servers sharing one file overwrite each other.
+pidfile =
 
 [logging]
 ; Log mode: stdout, file, syslog
@@ -225,13 +240,20 @@ edit_file = true
 | Flag | Description |
 |------|-------------|
 | `--config <path>` | Path to INI configuration file (overrides env and default path) |
+| `--user <name\|id>` | User to drop to before serving — a name or a numeric ID (unix platforms) |
+| `--group <name\|id>` | Group to drop to before serving — a name or a numeric ID (unix platforms) |
+| `--pidfile <path>` | Write the process ID to this file at startup and take it back at shutdown |
 | `--version` | Print version and exit |
 | `--help` | Print usage and exit |
+
+A flag is the top of the precedence order: what one carries beats `MCP_EXEC_*` and beats
+the file the flag itself points at, and a flag that was not given says nothing — it
+leaves whatever the env or the file settled.
 
 ### Environment Variables
 
 All configuration options can be overridden via environment variables
-(they override the config file but are overridden by the `--config` flag):
+(they override the config file, and the command-line flags above override them):
 
 | Variable | Description |
 |----------|-------------|
@@ -250,6 +272,7 @@ All configuration options can be overridden via environment variables
 | `MCP_EXEC_MAX_FILE_SIZE` | Largest file `edit_file` will read, in bytes |
 | `MCP_EXEC_DISABLED_TOOLS` | Tools to switch off (comma-separated names), overrides the `[tools]` section |
 | `MCP_EXEC_DAEMON` | Run as daemon (true/false/1/0/yes/no/on/off) |
+| `MCP_EXEC_PIDFILE` | Process ID file — written at startup, taken back at shutdown |
 | `MCP_EXEC_LOG_MODE` | Log mode: `stdout`, `file`, `syslog` |
 | `MCP_EXEC_LOG_FILE` | Log file path |
 | `MCP_EXEC_SYSLOG_TAG` | Syslog tag |
@@ -636,6 +659,10 @@ re-execed without setsid).
 
 The re-exec keeps the credentials it started with, so `user` and `group` are applied in
 the child, in the last moment before it serves — see Security Considerations.
+
+A `pidfile` is written by the child for the same reason: the ID a pid file carries is the
+ID of the process that serves, and an init script or systemd's `PIDFile=` (with
+`Type=forking`) reads exactly that.
 
 ## Security Considerations
 
