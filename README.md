@@ -83,7 +83,7 @@ clients out, not the client you already trust.
 
 ```
 cmd/mcp-exec/       - binary entrypoint (package main, flag parsing)
-src/                - sources, package mcpxec (config, handlers, transports, edit_file, platform files)
+src/                - sources, package mcpxec (config, handlers, transports, tool files, platform files)
 tests/              - black-box tests (package mcpxec_test)
 docker/             - Dockerfile, docker-compose.yml, .env.example
 mcp-exec.ini        - default INI configuration (runtime config, stays at root)

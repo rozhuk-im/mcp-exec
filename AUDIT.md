@@ -11,9 +11,10 @@ through MCP — 2026-11-22 (see section 14); per-tool switches, the `[tools]` se
 section 17); tool names in the tool alphabet, and the titles — 2026-11-26
 (see section 18); `[security] user`/`group` — the process drops its privileges before it
 serves — 2026-11-28 (see section 19); `pidfile`, and the command line as the top of the
-precedence order — 2026-11-28 (see section 20)
+precedence order — 2026-11-28 (see section 20); every tool in its own file —
+2026-11-28 (see section 21)
 
-Files audited (current structure): `src/server.go`, `src/edit_file.go`, `src/platform_linux.go`,
+Files audited (current structure): `src/server.go`, `src/tool_exec_shell.go`, `src/tool_edit_file.go`, `src/platform_linux.go`,
 `src/platform_darwin.go`, `src/platform_windows.go`, `src/platform_other.go`,
 `src/platform_freebsd.go`, `src/platform_netbsd.go`, `src/platform_openbsd.go`, `src/platform_dragonfly.go`, `src/syslog_unix.go`, `src/syslog_other.go`, `src/syslog_windows_stub.go`,
 `src/privdrop.go`, `src/privdrop_unix.go`, `src/privdrop_other.go`, `src/privdrop_windows_stub.go`, `src/pidfile.go`,
@@ -356,7 +357,7 @@ git-style diff, `dryRun` shows the diff without writing the file.
 
 Added/changed:
 
-- `src/edit_file.go` (new, stdlib only): the tool definition `editFileTool` (schema
+- `src/tool_edit_file.go` (new, stdlib only): the tool definition `editFileTool` (schema
   `path`/`edits`/`dryRun`, `context` — an optional anchor) and the annotations `toolHints`
   (protocol `2025-06-18`), the handler `ExecuteEditFile`, line-based edits `ApplyEdits`,
   git diff `GenerateGitDiff`, path resolution `ResolveEditPath` (plus internal
@@ -477,7 +478,7 @@ The handlers now read one registry: `toolRegistry` pairs every defined tool with
 handler, so the definition, what `tools/list` announces, what `tools/call` dispatches
 to and the switches all read the same place. The `exec`/`shell` definitions moved out
 of `handleListTools` into `execTool()`/`shellTool()`, mirroring `editFileTool()` in
-`edit_file.go`; the switch dispatch became a registry lookup, which is also where the
+`tool_edit_file.go`; the switch dispatch became a registry lookup, which is also where the
 unknown-tool check lives now — with the lookup deciding reachability, the old `switch`
 `default` had nothing left to guard. `initialize` still answers `listChanged: false`:
 the switches are read while the config loads, before serving, so the announced list
@@ -627,7 +628,7 @@ Changed:
   announced name, `ToolEnabled(entry.key)` in `handleToolsCall` (the file-tool branch
   reads the key too, as it always did), `execTool()`/`shellTool()` spelling the new name
   and description, `handleInitialize` formatting the title from the resolved name;
-- `src/edit_file.go` — `editFileTool()` the same way;
+- `src/tool_edit_file.go` — `editFileTool()` the same way;
 - `tests/tool_names_test.go` — four new tests: the announcement carries the prefix and
   the definitions still come through whole (schema and hints, since they are built per
   request now), `tools/call` dispatches on the announced name, the bare tool name is
@@ -695,7 +696,7 @@ Changed:
   `strings.ReplaceAll` and the trim, `maxToolNameLen` and `toolNameSeparator` added next
   to it, `execTool()` and `shellTool()` reading their key from a local, so the name and
   the title share it;
-- `src/edit_file.go` — `editFileTool()` the same way;
+- `src/tool_edit_file.go` — `editFileTool()` the same way;
 - `tests/tool_names_test.go` — the expectations follow the new spelling, the loop checks
   the title of every tool and that an announced name carries no dot, and two tests are
   new: the title as a client sees it, read back from the marshaled `tools/list` answer,
@@ -875,3 +876,51 @@ written — the parent forks and exits, the child writes the pid file the flag n
 ID in it, and the file is gone after SIGTERM — and both saying true and `--daemon false`
 written — the process stays where it started, which is the flag answering, not an unwritten
 switch defaulting.
+
+---
+
+## 21. Every tool in its own file (2026-11-28)
+
+`edit_file` has lived in its own file since section 13; the two command tools were still
+written inside `server.go`, so the file held the transport and dispatch core and two of the
+three tools at once. The tools are what a caller talks to, so their code moved out: `exec`
+and `shell` are now in `src/tool_exec_shell.go`, one file for the two of them — not because they
+are a pair but because the run itself is shared: the result type both of them report, the
+working directory and process-group settings and the run-or-timeout wait are one code for
+both tools, and the parameters of each are its own. What `server.go` kept is what is not any
+one tool's own: the protocol types, the registry `tools/list` and `tools/call` read, the
+transports, the config, the logger, the auth, and `FormatResult`, which renders the result of
+whichever tool ran (it has always known about `edit_file`'s result too, see section 13).
+
+The code is the same code, line for line — one name changed on the way: the anonymous
+parameter struct of `shell` became `ShellParams`, so that the parameter types of the new file
+are spelled the way `EditParams` is spelled there. The two files are spelled the same way
+now too, `edit_file.go` renamed `tool_edit_file.go` and the new one named for what it
+holds. Nothing a client can see changed — the registry, the `[tools]` switches, the schemas,
+the JSON-RPC codes and the exports the black-box suite reaches for (`ExecResult`,
+`ResolveDir`) are as they were, the two of them simply live in the new file now, and
+`FormatResult` stays exported where it was.
+
+Changed:
+
+- `src/tool_exec_shell.go` (new, stdlib only): `ExecParams`/`ShellParams`/`ExecResult`, the tool
+  definitions `execTool`/`shellTool`, the handlers `executeCommand`/`executeShell`, and the
+  shared run — `ResolveDir`, `applyProcSettings`, `runWithTimeout`;
+- `edit_file.go` renamed `tool_edit_file.go`, the new file spelled the same way; the comments
+  in the code that named the old one follow the new names;
+- `src/server.go` — the two definitions, the two handlers, the shared run and the two
+  parameter/result types gone (the `path/filepath` import went with `ResolveDir`, the only
+  user of it), everything else as it was;
+- `README.md` — the project layout line;
+- AUDIT.md — section 21, the header list and the file list.
+
+Build and tests were run on this machine (go1.27.4, freebsd/amd64): `go build ./...`,
+`go vet ./...` — no remarks; `go test ./...` — all 85 tests green, and none of them had to
+move, they are black-box and reach the tools through the same exported API; `gofmt -l` —
+empty. Cross-target `go build` — windows/amd64, darwin/arm64, linux/amd64, linux/arm64,
+freebsd/arm64, netbsd/amd64, openbsd/amd64, dragonfly/amd64 — all compile, and so do
+aix/ppc64 and solaris/amd64. Checked end-to-end over stdio on this machine: `initialize`,
+`tools/list` (three tools, all three under this server's name), `exec` running `echo` with an
+argument list, `shell` running a `;`-joined command with its stderr back in the report, and an
+`edit_file` `dryRun` on a file that is not there, coming back as a tool result with
+`isError:true`.
