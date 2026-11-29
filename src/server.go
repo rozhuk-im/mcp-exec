@@ -40,6 +40,8 @@ type Config struct {
 	Port          int      // [server] port
 	AuthKeys      string   // [server] auth_keys — comma-separated list
 	Transport     string   // [server] transport — https, http, domain, stdio
+	TLSCert       string   // [server] tls_cert — TLS certificate path (required for https, optional for domain)
+	TLSKey        string   // [server] tls_key — TLS private key path (the same two transports)
 	MaxReqSize    int64    // [server] max_request_size
 	MaxRespSize   int64    // [server] max_response_size
 	ChrootPath    string   // [security] chroot_path — Linux and the BSDs, requires privileges
@@ -221,10 +223,10 @@ func Run(version, configPath string) error {
 		}
 
 	case "https":
-		certFile := os.Getenv("TLS_CERT")
-		keyFile := os.Getenv("TLS_KEY")
+		certFile := Cfg.TLSCert
+		keyFile := Cfg.TLSKey
 		if certFile == "" || keyFile == "" {
-			return errors.New("https transport requires TLS_CERT and TLS_KEY")
+			return errors.New("https transport requires tls_cert and tls_key — the config file keys, or MCP_EXEC_TLS_CERT and MCP_EXEC_TLS_KEY in the environment")
 		}
 		cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 		if err != nil {
@@ -286,10 +288,10 @@ func tcpListener() (net.Listener, error) {
 }
 
 // optionalTLSConfig returns TLS config for transports where TLS is optional
-// (unix socket: TLS is off unless TLS_CERT/TLS_KEY are explicitly set)
+// (unix socket: TLS is off unless tls_cert/tls_key are explicitly set)
 func optionalTLSConfig() *tls.Config {
-	certFile := os.Getenv("TLS_CERT")
-	keyFile := os.Getenv("TLS_KEY")
+	certFile := Cfg.TLSCert
+	keyFile := Cfg.TLSKey
 	if certFile == "" || keyFile == "" {
 		return nil
 	}
@@ -440,6 +442,12 @@ func LoadConfig(explicitPath string) error {
 	}
 	if transport := os.Getenv("MCP_EXEC_TRANSPORT"); transport != "" {
 		Cfg.Transport = transport
+	}
+	if tlsCert := os.Getenv("MCP_EXEC_TLS_CERT"); tlsCert != "" {
+		Cfg.TLSCert = tlsCert
+	}
+	if tlsKey := os.Getenv("MCP_EXEC_TLS_KEY"); tlsKey != "" {
+		Cfg.TLSKey = tlsKey
 	}
 	if maxReq := os.Getenv("MCP_EXEC_MAX_REQ_SIZE"); maxReq != "" {
 		if s, err := strconv.ParseInt(maxReq, 10, 64); err == nil {
@@ -657,6 +665,10 @@ func setConfigValue(section, key, value string) error {
 			}
 		case "transport":
 			Cfg.Transport = value
+		case "tls_cert":
+			Cfg.TLSCert = value
+		case "tls_key":
+			Cfg.TLSKey = value
 		case "max_request_size":
 			if s, err := strconv.ParseInt(value, 10, 64); err == nil {
 				Cfg.MaxReqSize = s

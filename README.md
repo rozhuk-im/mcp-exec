@@ -158,7 +158,16 @@ addr = 0.0.0.0
 port = 8080
 
 ; Transport type: http, https, domain, stdio
+; https needs a certificate and a key — tls_cert and tls_key, just below
 transport = http
+
+; TLS certificate and private key file paths. Both are required for the https
+; transport (the startup stops without them) and optional for domain (a socket
+; serves plain without them, and keeps serving plain when they are set but the pair
+; cannot be loaded). MCP_EXEC_TLS_CERT and MCP_EXEC_TLS_KEY are the env overrides
+; and beat what is written here.
+tls_cert =
+tls_key =
 
 ; Maximum request size in bytes (default: 1048576 = 1MB)
 max_request_size = 1048576
@@ -264,6 +273,8 @@ All configuration options can be overridden via environment variables
 | `MCP_EXEC_ADDR` | Network address; for `domain` transport — unix socket path |
 | `MCP_EXEC_PORT` | Port to listen on |
 | `MCP_EXEC_TRANSPORT` | Transport type: `http`, `https`, `domain`, `stdio` |
+| `MCP_EXEC_TLS_CERT` | TLS certificate file path — the env name of `[server] tls_cert` (required for `https`, optional for `domain`) |
+| `MCP_EXEC_TLS_KEY` | TLS private key file path — the env name of `[server] tls_key` (required for `https`, optional for `domain`) |
 | `MCP_EXEC_AUTH_KEYS` | Comma-separated list of API keys |
 | `MCP_EXEC_MAX_REQ_SIZE` | Maximum request size in bytes |
 | `MCP_EXEC_MAX_RESP_SIZE` | Maximum response size in bytes |
@@ -280,8 +291,6 @@ All configuration options can be overridden via environment variables
 | `MCP_EXEC_SYSLOG_TAG` | Syslog tag |
 | `MCP_EXEC_SYSLOG_NETWORK` | Syslog network (tcp, udp, unix) |
 | `MCP_EXEC_SYSLOG_ADDRESS` | Syslog address |
-| `TLS_CERT` | TLS certificate file path (required for `https`, optional for `domain`) |
-| `TLS_KEY` | TLS private key file path (required for `https`, optional for `domain`) |
 
 ## API Reference
 
@@ -581,18 +590,19 @@ Standard HTTP/HTTPS server. Useful for network-based MCP clients.
 
 ```bash
 MCP_EXEC_TRANSPORT=http ./mcp-exec
-TLS_CERT=/path/to/cert.pem TLS_KEY=/path/to/key.pem MCP_EXEC_TRANSPORT=https ./mcp-exec
+MCP_EXEC_TLS_CERT=/path/to/cert.pem MCP_EXEC_TLS_KEY=/path/to/key.pem MCP_EXEC_TRANSPORT=https ./mcp-exec
 ```
 
-`https` **requires** `TLS_CERT`/`TLS_KEY`; the server exits with an error if they are
-missing (no silent downgrade to plain HTTP).
+`https` **requires** `tls_cert`/`tls_key` — the `[server]` keys of the config file or the
+`MCP_EXEC_TLS_CERT`/`MCP_EXEC_TLS_KEY` environment variables; the server exits with an
+error if they are missing (no silent downgrade to plain HTTP).
 
 ### Domain Socket
 
 Unix domain socket transport. Set `MCP_EXEC_TRANSPORT=domain` and put the socket path in
 `addr` (`MCP_EXEC_ADDR` / `[server] addr`). The `port` is ignored. Stale socket files from
-previous runs are cleaned up on startup and on exit. TLS is optional: set `TLS_CERT`/`TLS_KEY`
-to serve TLS over the socket.
+previous runs are cleaned up on startup and on exit. TLS is optional: set `tls_cert`/`tls_key`
+(or `MCP_EXEC_TLS_CERT`/`MCP_EXEC_TLS_KEY`) to serve TLS over the socket.
 
 ```bash
 MCP_EXEC_TRANSPORT=domain MCP_EXEC_ADDR=/tmp/mcp-exec.sock ./mcp-exec

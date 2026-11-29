@@ -52,6 +52,8 @@ MCP_EXEC_GROUP=
 # names to switch off)
 # MCP_EXEC_DISABLED_TOOLS=shell,edit_file
 
-# TLS (required for transport=https, optional for domain)
-# TLS_CERT=/path/to/certificate.pem
-# TLS_KEY=/path/to/private-key.pem
+# TLS — the env names for the [server] tls_cert and tls_key keys (required for
+# transport=https, optional for domain; the file and these variables settle the same
+# two settings, the variables win)
+MCP_EXEC_TLS_CERT=
+MCP_EXEC_TLS_KEY=

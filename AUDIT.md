@@ -11,8 +11,9 @@ through MCP — 2026-11-22 (see section 14); per-tool switches, the `[tools]` se
 section 17); tool names in the tool alphabet, and the titles — 2026-11-26
 (see section 18); `[security] user`/`group` — the process drops its privileges before it
 serves — 2026-11-28 (see section 19); `pidfile`, and the command line as the top of the
-precedence order — 2026-11-28 (see section 20); every tool in its own file —
-2026-11-28 (see section 21)
+precedence order — 2026-11-28 (see section 20); every tool in its own file — 2026-11-28 (see
+section 21); the TLS settings, `[server] tls_cert`/`tls_key` and the prefixed env names —
+2026-11-29 (see section 22)
 
 Files audited (current structure): `src/server.go`, `src/tool_exec_shell.go`, `src/tool_edit_file.go`, `src/platform_linux.go`,
 `src/platform_darwin.go`, `src/platform_windows.go`, `src/platform_other.go`,
@@ -21,7 +22,7 @@ Files audited (current structure): `src/server.go`, `src/tool_exec_shell.go`, `s
 `cmd/mcp-exec/main.go`, `tests/main_test.go`, `tests/edit_file_test.go`, `tests/platform_test.go`,
 `tests/platform_bsd_test.go`, `tests/platform_linux_test.go`,
 `tests/platform_darwin_test.go`, `tests/platform_windows_test.go`,
-`tests/platform_unix_test.go`, `tests/tools_config_test.go`, `tests/server_info_test.go`, `tests/tool_names_test.go`, `tests/privdrop_test.go`, `tests/privdrop_unix_test.go`, `tests/pidfile_test.go`, `go.mod`, `Makefile`, `build.sh`, `install.sh`, `README.md`,
+`tests/platform_unix_test.go`, `tests/tools_config_test.go`, `tests/server_info_test.go`, `tests/tool_names_test.go`, `tests/privdrop_test.go`, `tests/privdrop_unix_test.go`, `tests/pidfile_test.go`, `tests/tls_config_test.go`, `go.mod`, `Makefile`, `build.sh`, `install.sh`, `README.md`,
 `mcp-exec.ini`, `mcp-exec.default`, `mcp-exec.service`, `docker/Dockerfile`,
 `docker/docker-compose.yml`, `docker/.env.example`, `.gitignore`.
 
@@ -114,7 +115,8 @@ install.sh puts `mcp-exec.default` into `/etc/default/mcp-exec` (as the file hea
 EnvironmentFile promise it), creates the service user, double copying and `chown /var/log` removed.
 
 ### MED-2. HTTPS without certificates silently degraded — ✅ FIXED
-`https` without `TLS_CERT/TLS_KEY` — fatal startup error (no silent downgrade).
+`https` without `tls_cert`/`tls_key` (the `[server]` keys; `MCP_EXEC_TLS_CERT`/`MCP_EXEC_TLS_KEY`
+were their env names before section 22) — fatal startup error (no silent downgrade).
 
 ### MED-3. `io.LimitReader` → silent truncation — ✅ FIXED
 HTTP: `http.MaxBytesReader`, overflow → 413 + a JSON-RPC error; stdio: explicit check.
@@ -924,3 +926,46 @@ aix/ppc64 and solaris/amd64. Checked end-to-end over stdio on this machine: `ini
 argument list, `shell` running a `;`-joined command with its stderr back in the report, and an
 `edit_file` `dryRun` on a file that is not there, coming back as a tool result with
 `isError:true`.
+
+---
+
+## 22. The TLS settings joined the `MCP_EXEC_` family (2026-11-29)
+
+`TLS_CERT` and `TLS_KEY` were the last two settings read straight from the environment and the
+only two the operator had to spell without the prefix the rest of the config carries — and the
+only two the INI file had no key for, so a TLS server could not be described by the config file
+alone. Both settings now look like the rest: `[server] tls_cert` and `[server] tls_key`, written
+right after `transport`, with `MCP_EXEC_TLS_CERT` and `MCP_EXEC_TLS_KEY` as their env overrides,
+so these two follow the same order the whole project keeps — flags > env > file > defaults (the
+two of them have no flag). The bare spelling is not read any more: an installation that set
+`TLS_CERT`/`TLS_KEY` has to spell them with the prefix or write them in the file.
+
+What the settings mean did not change: `https` stops the startup when either one is missing (no
+silent downgrade to plain HTTP), `domain` treats them as optional — a socket without them serves
+plain, and a socket with a pair that cannot be loaded keeps serving plain, with a warning — but
+the two transports now read what `LoadConfig` settled, not what happened to be in the process
+environment when the transport started, so a certificate can come from the file, from the
+environment, or from the file with the environment overruling it.
+
+Changed:
+
+- `src/server.go` — `Config.TLSCert`/`Config.TLSKey`, the two keys in `setConfigValue` right
+  after `transport`, the two env overrides right after `MCP_EXEC_TRANSPORT`, and the two
+  `os.Getenv` reads — the one in the `https` case and the one in `optionalTLSConfig` — now
+  reading the config; the message `https` refuses with names both spellings;
+- `mcp-exec.ini`, `README.md` — `tls_cert`/`tls_key` in `[server]`, the env table, the transport
+  examples;
+- `mcp-exec.default` — the two variables under their new names;
+- `tests/tls_config_test.go` (new): the section, the env override, the old spelling not being
+  read any more, and `Run` refusing `https` without a certificate and a key;
+- AUDIT.md — section 22, the header list, the file list and MED-2.
+
+Build and tests were run on this machine (go1.27.4, freebsd/amd64): `go build ./...`,
+`go vet ./...` — no remarks; `go test ./...` — all 89 tests green, the four new ones among
+them; `gofmt -l` — empty. Cross-target `go build` — windows/amd64, darwin/arm64, linux/amd64,
+linux/arm64, freebsd/arm64, netbsd/amd64, openbsd/amd64, dragonfly/amd64 — all compile, and so
+do aix/ppc64 and solaris/amd64. Checked end-to-end on this machine with a self-signed
+certificate: `https` serving from the two keys of the config file, `https` serving from the two
+env variables when the file says nothing, `https` stopping with the new message when neither
+says anything — and when only the old unprefixed spelling is set — and `domain` serving TLS
+over the socket from the file keys and from the env variables alike.
