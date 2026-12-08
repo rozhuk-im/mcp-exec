@@ -13,7 +13,8 @@ section 17); tool names in the tool alphabet, and the titles — 2026-11-26
 serves — 2026-11-28 (see section 19); `pidfile`, and the command line as the top of the
 precedence order — 2026-11-28 (see section 20); every tool in its own file — 2026-11-28 (see
 section 21); the TLS settings, `[server] tls_cert`/`tls_key` and the prefixed env names —
-2026-11-29 (see section 22)
+2026-11-29 (see section 22); per-tool sections `[tool:<name>]` with `enable` and `echo`, and
+every tool spelling its own answer — 2026-12-07 (see section 23)
 
 Files audited (current structure): `src/server.go`, `src/tool_exec_shell.go`, `src/tool_edit_file.go`, `src/platform_linux.go`,
 `src/platform_darwin.go`, `src/platform_windows.go`, `src/platform_other.go`,
@@ -49,7 +50,7 @@ Files audited (current structure): `src/server.go`, `src/tool_exec_shell.go`, `s
 | Build scripts | ✅ | `Makefile`, `build.sh`, `install.sh`; cross-builds compile; the target OS/architecture is auto-detected (see section 11) |
 | Minimizing dependencies | ✅ | stdlib only, `go.mod` without external modules |
 | `edit_file` tool (the standard tool of the reference filesystem server) | ✅ | See section 13 (2026-11-21) — line-based edits, git-style diff, dryRun, allowed_dirs |
-| Per-tool switches (`[tools]` section) | ✅ | See section 15 (2026-11-22) — a switched-off tool is not announced and a direct call is refused |
+| Per-tool switches (`[tool:<name>]` sections, `enable` + `echo`) | ✅ | See sections 15 (2026-11-22) and 23 (2026-12-07) — a switched-off tool is not announced and a direct call is refused |
 | `pidfile` — the process ID file | ✅ | See section 20 (2026-11-28) — written at startup, taken back at shutdown; the command-line flags are the top of the precedence order |
 
 ---
@@ -210,7 +211,7 @@ Taking Go limitations into account:
   used inside the package, they simply became exported for the sake of the matrix tests); since
   2026-11-21 (see section 13) — `ExecuteEditFile`, `ApplyEdits`, `GenerateGitDiff`,
   `ResolveEditPath`, `DefaultMaxFileSize` and the types `EditParams`/`LineEdit`/`LineContext`/
-  `EditResult`/`ToolAnnotations`;
+  `EditResult`/`ToolAnnotations` (`FormatResult` and `EditResult` are section 23's to explain);
 - `docker/` — `Dockerfile` (context = the repository root, `COPY src/`, `COPY cmd/`),
   `docker/docker-compose.yml` (context: `..`, dockerfile: `docker/Dockerfile`, volumes `../logs`),
   `.env.example` (next to the compose file, as compose requires);
@@ -334,12 +335,14 @@ Changed:
 - `src/server.go` — `FormatResult`: the `--- STDERR ---` section is printed always (empty if the
   process wrote nothing to stderr); the comments in `executeCommand`/`executeShell`/
   `runWithTimeout` pin this as a contract. In `ExecResult` the `stdout`/`stderr` fields have
-  json tags without `omitempty`, both strings are always present in the structure.
+  json tags without `omitempty`, both strings are always present in the structure. Both names are
+  section 23's to explain: the renderer lives in the tool file now.
 - `isError` stays `false`: for an exec server a non-zero exit code is a normal result, not a
   transport error (as was documented before).
 - `tests/main_test.go` — two new tests:
   `TestFormatResultStderrWhateverExitCode` (exit code 0 with stderr, non-zero exit code with
-  stderr, exit code 0 with empty stderr — the section is present in all three cases) and
+  stderr, exit code 0 with empty stderr — the section is present in all three cases; renamed in
+  section 23, where it drives the tool through `tools/call` instead) and
   `TestStderrReturnedOnSuccessfulRun` (end-to-end through `tools/call`: the command exits 0 and
   writes to stderr — the output must be returned; the test skips if `/bin/sh` is absent — Windows).
 - `README.md` — the Response Format section and the `exec`/`shell` tool descriptions: the
@@ -465,7 +468,7 @@ the right channel: "could not start what was asked" ≠ "did it and returned wit
 
 ---
 
-## 15. Per-tool switches: the `[tools]` section (2026-11-22)
+## 15. Per-tool switches: the `[tools]` section (2026-11-22; the shape is `[tool:<name>]` since section 23)
 
 Every tool can now be switched on or off in a new `[tools]` section — the key is the
 tool name, the value is parsed like the other INI booleans (`true/1/yes/on` are on,
@@ -901,7 +904,8 @@ now too, `edit_file.go` renamed `tool_edit_file.go` and the new one named for wh
 holds. Nothing a client can see changed — the registry, the `[tools]` switches, the schemas,
 the JSON-RPC codes and the exports the black-box suite reaches for (`ExecResult`,
 `ResolveDir`) are as they were, the two of them simply live in the new file now, and
-`FormatResult` stays exported where it was.
+`FormatResult` stays exported where it was — section 23 moved it, and both result types, into
+the tool files.
 
 Changed:
 
@@ -969,3 +973,80 @@ certificate: `https` serving from the two keys of the config file, `https` servi
 env variables when the file says nothing, `https` stopping with the new message when neither
 says anything — and when only the old unprefixed spelling is set — and `domain` serving TLS
 over the socket from the file keys and from the env variables alike.
+
+---
+
+## 23. Per-tool sections, and each tool spelling its own answer (2026-12-07)
+
+Section 15 put every tool's switch as a key of one shared section. The tool is what the
+section is about, so each tool now has a section of its own — `[tool:exec]`, `[tool:shell]`,
+`[tool:edit_file]`, named by the plain tool name (the title each tool reports, and the spelling
+`MCP_EXEC_DISABLED_TOOLS` uses too) — and its settings are the keys of that section:
+
+- `enable` — the switch section 15 described, unchanged in meaning (a tool switched off is not
+  announced through `tools/list`, and a direct `tools/call` is refused the way an unknown tool
+  is), parsed like the other INI booleans, default on;
+- `echo` — the two command tools only: while it is on the answer starts with the command line the
+  tool ran, `Command executed: <command>`; with `echo = false` the answer is the results only —
+  the exit code, then stdout, then stderr. Default on, so nothing changed for a config that does
+  not write the key, and a section that writes one key leaves the other at its default.
+
+The old `[tools]` spelling is not read any more: an installation that wrote its switches there has
+to spell them as `[tool:<name>]` sections — a tool no section names keeps both defaults, so an
+old section left on its own would mean "everything on". `MCP_EXEC_DISABLED_TOOLS` is still the env
+override for `enable`, and it goes through the same writer, so a name it names alone gets the
+section defaults too.
+
+The shipped defaults moved with the reason the README has always had: `shell` is the simpler,
+more universal and more efficient of the two command tools — one call takes a whole command line,
+pipes and redirection included, and a wildcard or a quote in an argument is no quoting game — so
+`mcp-exec.ini` starts with `exec` off and `echo` off for both command tools. `exec` stays in the
+registry for the caller that must run one program with its arguments as data, with no shell in
+between: switch it on when you want it.
+
+The timeout marker, which the report used to carry inside the echoed command line
+(`… (timeout)`), is its own line under the exit code now — with echo off there would be nothing
+left saying that a run was cut short rather than ended.
+
+`FormatResult`, `ExecResult` and `EditResult` are gone. The switch on the result type existed only
+because the handlers returned `interface{}`; every tool's answer is one text block, and the shape
+of that block is the tool's own business, so the handlers return the text they answered with
+(`func(json.RawMessage) (string, error)`) and each tool file spells its own report — `reportText`
+in `tool_exec_shell.go` for the two command tools, the git-style diff (`No modification` for a
+no-op) for the file tool. What `server.go` kept is what is not any one tool's own. The extra
+fields of the two result structures (`Path`, `Changed`, `DryRun`) never reached a client anyway:
+only the text block travels.
+
+Changed:
+
+- `src/server.go` — `Tools map[string]ToolSettings` in `Config` and the new `ToolSettings`
+  (`enable`, `echo`), `setToolValue` behind the `tool:` sections of `setConfigValue`, the
+  `MCP_EXEC_DISABLED_TOOLS` override reading through it, `ToolEcho` beside `ToolEnabled`, the
+  registry handler type and `handleToolsCall` carrying a string, `FormatResult` gone;
+- `src/tool_exec_shell.go` — `ExecResult` gone and `reportText` added, the handlers and
+  `runWithTimeout` returning the report (the tool key rides along: its own section decides how
+  the answer is spelled);
+- `src/tool_edit_file.go` — `EditResult` gone, `ExecuteEditFile` returns the diff itself;
+- `tests/tools_config_test.go` — the tests rewritten for the sections, both keys and the
+  "a section writes one key, the other keeps its default" rule checked, and three new end-to-end
+  tests: echo on, echo off, echo off with a timeout;
+- `tests/main_test.go` — the two `FormatResult` tests drive the tool through `tools/call` now
+  (`TestCommandToolReport`, `TestCommandToolStderrWhateverExitCode`): what a client reads, not a
+  call into the middle of the code; the `bytes` import went with them;
+- `tests/edit_file_test.go`, `tests/tool_names_test.go` — follow the new shape: the diff the tool
+  returns is the answer itself, and the test config writes `[tool:exec] enable = off`;
+- `mcp-exec.ini`, `mcp-exec.default`, `README.md` — the sections, the two keys, the shipped
+  defaults and the note about `shell`, the env table row, the Response Format example, the
+  disclaimer and feature bullets, the tool descriptions.
+
+Build and tests were run on this machine (go1.27.4, freebsd/amd64): `go build ./...`,
+`go vet ./...` — no remarks; `go test ./...` — all 93 tests green, none skipped; `gofmt -l` —
+empty. Cross-target `go build` — windows/amd64, darwin/arm64, darwin/amd64, linux/amd64,
+linux/arm64, freebsd/amd64, freebsd/arm64, netbsd/amd64, openbsd/amd64, dragonfly/amd64 — all
+compile, and so do aix/ppc64 and solaris/amd64 (the build cache cleaned between the targets, the
+tmpfs this machine builds on is 1 GB). Checked end-to-end over stdio on this machine with the
+shipped `mcp-exec.ini`: `tools/list` announces `shell` and `edit_file` only — `exec` is off — a
+direct call to `exec` is refused, a `shell` run answers with the results only, and a run the
+timeout cut short says so under the exit code. With `echo = true` written for `exec`, the same
+call puts the command line back on top. The old spelling, tested with a config writing
+`[tools] exec = false`: not read, the tool keeps its default and its echo.

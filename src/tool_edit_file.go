@@ -46,16 +46,6 @@ type EditParams struct {
 	DryRun bool       `json:"dryRun"`
 }
 
-// EditResult is what edit_file produces: the git-style diff of the change, which
-// is exactly the text block the standard tool returns ("No modification" when
-// the edits turned out to be a no-op).
-type EditResult struct {
-	Diff    string `json:"diff"`
-	Path    string `json:"path"`
-	Changed bool   `json:"changed"`
-	DryRun  bool   `json:"dry_run"`
-}
-
 // invalidParamsError marks an error that has to be reported as JSON-RPC -32602:
 // bad input — missing or malformed parameters, a path outside the allowed roots.
 type invalidParamsError struct{ message string }
@@ -82,8 +72,8 @@ func toolHints(readOnly, destructive, idempotent, openWorld bool) *ToolAnnotatio
 }
 
 // editFileTool is the tool definition, worded the way the standard tool is worded.
-// The key is the [tools] name, the argument ToolName builds the announced name from,
-// and the title the tool reports.
+// The key is the [tool:<name>] section name, the argument ToolName builds the announced
+// name from, and the title the tool reports.
 func editFileTool() Tool {
 	key := "edit_file"
 	return Tool{
@@ -136,41 +126,42 @@ func editFileTool() Tool {
 	}
 }
 
-// ExecuteEditFile applies the line-based edits of a standard edit_file call and
-// returns the git-style diff of the change. Input problems come back as
+// ExecuteEditFile applies the line-based edits of a standard edit_file call and returns
+// the git-style diff of the change — the text block the answer carries, "No modification"
+// when the edits turned out to be a no-op. Input problems come back as
 // *invalidParamsError (JSON-RPC -32602); failures to touch the file come back as
 // *fsError, which the caller renders as a tool result with isError:true.
-func ExecuteEditFile(params json.RawMessage) (interface{}, error) {
+func ExecuteEditFile(params json.RawMessage) (string, error) {
 	var p EditParams
 	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, &invalidParamsError{message: "invalid parameters: " + err.Error()}
+		return "", &invalidParamsError{message: "invalid parameters: " + err.Error()}
 	}
 	if strings.TrimSpace(p.Path) == "" {
-		return nil, &invalidParamsError{message: "path is required"}
+		return "", &invalidParamsError{message: "path is required"}
 	}
 	if len(p.Edits) == 0 {
-		return nil, &invalidParamsError{message: "edits is required and must contain at least one edit"}
+		return "", &invalidParamsError{message: "edits is required and must contain at least one edit"}
 	}
 
 	resolved, err := ResolveEditPath(p.Path)
 	if err != nil {
-		return nil, &invalidParamsError{message: err.Error()}
+		return "", &invalidParamsError{message: err.Error()}
 	}
 
 	content, err := readTextFile(resolved)
 	if err != nil {
-		return nil, &fsError{message: err.Error()}
+		return "", &fsError{message: err.Error()}
 	}
 
 	if err := validateEdits(content, p.Edits); err != nil {
-		return nil, &invalidParamsError{message: err.Error()}
+		return "", &invalidParamsError{message: err.Error()}
 	}
 
 	newContent := ApplyEdits(content, p.Edits)
 	display := displayPath(resolved)
 
 	if newContent == content {
-		return &EditResult{Diff: "No modification", Path: display, Changed: false, DryRun: p.DryRun}, nil
+		return "No modification", nil
 	}
 
 	diff := GenerateGitDiff(display, content, newContent)
@@ -180,17 +171,17 @@ func ExecuteEditFile(params json.RawMessage) (interface{}, error) {
 		// content read above, and a concurrent writer must not be clobbered silently
 		now, err := readTextFile(resolved)
 		if err != nil {
-			return nil, &fsError{message: err.Error()}
+			return "", &fsError{message: err.Error()}
 		}
 		if now != content {
-			return nil, &fsError{message: fmt.Sprintf("%s changed while editing; re-read it and apply the edits again", resolved)}
+			return "", &fsError{message: fmt.Sprintf("%s changed while editing; re-read it and apply the edits again", resolved)}
 		}
 		if err := writeTextFileAtomic(resolved, newContent); err != nil {
-			return nil, &fsError{message: err.Error()}
+			return "", &fsError{message: err.Error()}
 		}
 	}
 
-	return &EditResult{Diff: diff, Path: display, Changed: true, DryRun: p.DryRun}, nil
+	return diff, nil
 }
 
 // splitAllowedDirs splits the comma-separated list of allowed roots (the same

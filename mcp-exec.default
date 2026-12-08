@@ -45,11 +45,14 @@ MCP_EXEC_CHROOT=
 MCP_EXEC_USER=
 MCP_EXEC_GROUP=
 
-# Tools (per-tool switches live in the [tools] section of the INI file, the key
-# being the plain tool name — the title each tool reports; tools/list announces
-# <server_name>-<tool>, the dots read as underscores and the whole name kept
-# within 64 characters; this env var is the override: comma-separated plain
-# names to switch off)
+# Tools (each tool has its own section in the INI file — [tool:exec], [tool:shell],
+# [tool:edit_file] — named by the plain tool name, the title each tool reports (tools/list
+# announces <server_name>-<tool>, the dots read as underscores and the whole name kept within
+# 64 characters). enable is the switch and this env var is its override: comma-separated plain
+# names to switch off. The two command tools also have echo — the answer starts with the
+# command line they ran while it is on, and with it off the answer is the results only; both
+# keys default to on, and the shipped INI starts with exec off, shell being the simpler, more
+# universal and more efficient of the two command tools)
 # MCP_EXEC_DISABLED_TOOLS=shell,edit_file
 
 # TLS — the env names for the [server] tls_cert and tls_key keys (required for

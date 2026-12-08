@@ -50,7 +50,19 @@ type Config struct {
 	RunAsUser     string   // [security] user — drop privileges to this user before serving (unix platforms)
 	RunAsGroup    string   // [security] group — and to this group; a named user with no named group brings its own
 
-	Tools map[string]bool // [tools] per-tool switches — <tool name> = on/off; a tool the section does not name keeps the default (enabled)
+	Tools map[string]ToolSettings // [tool:<tool name>] per-tool sections — the settings of each tool the config named, defaults already applied
+}
+
+// ToolSettings is what one [tool:<tool name>] section says about one tool: the section
+// is named for the tool — the plain tool name — and its keys are that tool's own
+// settings. Both keys keep their default when the section does not write them: enable
+// is on, echo is on, and LoadConfig files the settings with the defaults already
+// applied, so what the map holds is what the tool runs on. Only the two command tools
+// have a command line to echo; the file tool answers with its diff, so an echo it is
+// given says nothing.
+type ToolSettings struct {
+	Enable bool // enable — the tool switch: a tool switched off is not announced and a direct call is refused
+	Echo   bool // echo — put the command line the tool ran at the top of the answer (exec/shell; default: on)
 }
 
 // MCPRequest represents an incoming MCP request
@@ -357,8 +369,8 @@ func LoadConfig(explicitPath string) error {
 	Cfg.MaxFileSize = DefaultMaxFileSize
 	Cfg.Transport = "http"
 	Cfg.LogMode = "stdout"
-	// Cfg.Tools stays nil — every tool is enabled unless the [tools] section or the
-	// env override at the end of LoadConfig says otherwise
+	// Cfg.Tools stays nil — every tool keeps both of its defaults, enable on and echo
+	// on, unless a [tool:<name>] section or the env override at the end says otherwise
 
 	// Config file: flag > env > default path
 	configPath := explicitPath
@@ -498,14 +510,12 @@ func LoadConfig(explicitPath string) error {
 		Cfg.SyslogAddress = syslogAddress
 	}
 	if disabledTools := os.Getenv("MCP_EXEC_DISABLED_TOOLS"); disabledTools != "" {
-		// the env override for the [tools] section: a comma-separated list of tools to switch off
-		if Cfg.Tools == nil {
-			Cfg.Tools = make(map[string]bool)
-		}
+		// the env override for the per-tool sections: a comma-separated list of plain tool
+		// names to switch off, applied through the same writer the sections use so a name
+		// the env names alone gets the section defaults too
 		for _, name := range strings.Split(disabledTools, ",") {
-			name = strings.ToLower(strings.TrimSpace(name))
-			if name != "" {
-				Cfg.Tools[name] = false
+			if name = toolKey(name); name != "" {
+				setToolValue(name, "enable", "false")
 			}
 		}
 	}
@@ -554,11 +564,11 @@ func ServerName() string {
 // written here with every dot read as an underscore, because the alphabet a client
 // checks a tool name against has letters, digits, hyphens and underscores and no dot;
 // the hyphen is what keeps the two parts apart, so a name cut between a label and a
-// tool is still readable. The whole name is kept within maxToolNameLen characters, and
 // when it does not fit the server name gives up its end — the tool is what the client
-// is asking for, so that part always survives the trim. The [tools] section keys stay
-// the plain tool name — the operator writes those, they do not depend on which machine
-// the config lands on, and they are what each tool reports as its title.
+// is asking for, so that part always survives the trim. The [tool:<name>] section names
+// is asking for, so that part always survives the trim. The [tool:<name>] section names
+// stay the plain tool name — the operator writes those, they do not depend on which
+// machine the config lands on, and they are what each tool reports as its title.
 func ToolName(toolName string) string {
 	// what is left for the server name once the separator and the tool have been paid for
 	room := maxToolNameLen - len(toolName) - len(toolNameSeparator)
@@ -712,14 +722,44 @@ func setConfigValue(section, key, value string) error {
 		case "group":
 			Cfg.RunAsGroup = value
 		}
-	case "tools":
-		if Cfg.Tools == nil {
-			Cfg.Tools = make(map[string]bool)
+	default:
+		// the per-tool sections: [tool:<tool name>], one section per tool, the tool
+		// named by its plain name — the spelling the [tools] keys used before
+		if name, ok := strings.CutPrefix(section, "tool:"); ok {
+			setToolValue(name, key, value)
 		}
-		Cfg.Tools[key] = ParseBool(value)
 	}
 
 	return nil
+}
+
+// setToolValue applies one key of one [tool:<tool name>] section. A section that writes
+// one key leaves the other at its default, so writing a section never changes what the
+// operator did not write — the defaults are the ones ToolEnabled and ToolEcho answer
+// with. A key the section does not know says nothing about the tool.
+func setToolValue(name, key, value string) {
+	if name == "" {
+		return // a "[tool:]" header names no tool
+	}
+	if Cfg.Tools == nil {
+		Cfg.Tools = make(map[string]ToolSettings)
+	}
+
+	settings, ok := Cfg.Tools[name]
+	if !ok {
+		settings = ToolSettings{Enable: defaultToolEnable, Echo: defaultToolEcho}
+	}
+
+	switch key {
+	case "enable":
+		settings.Enable = ParseBool(value)
+	case "echo":
+		settings.Echo = ParseBool(value)
+	default:
+		return
+	}
+
+	Cfg.Tools[name] = settings
 }
 
 // SetupLogger switches logging to the configured mode (stdout, file, syslog).
@@ -994,15 +1034,15 @@ func handleInitialize(req *MCPRequest) *MCPResponse {
 	}
 }
 
-// toolEntry pairs a tool with its handler: the key is the [tools] name — what the
+// toolEntry pairs a tool with its handler: the key is the plain tool name — what the
 // operator writes and what ToolEnabled reads — def builds the definition the server
-// announces, and the registry below is the one place where the server's tools live:
-// the definition, what tools/list announces, what tools/call dispatches to and the
-// switches all read it.
+// announces, handler answers a call with the text block the result became, and the
+// registry below is the one place where the server's tools live: the definition, what
+// tools/list announces, what tools/call dispatches to and the switches all read it.
 type toolEntry struct {
 	key     string
 	def     func() Tool
-	handler func(json.RawMessage) (interface{}, error)
+	handler func(json.RawMessage) (string, error)
 }
 
 // toolRegistry lists every tool the server defines, in announcement order. The
@@ -1015,8 +1055,8 @@ var toolRegistry = []toolEntry{
 }
 
 // lookupTool finds a tool in the registry by the name it announces. ok=false means the
-// name is not a tool of this server at all — the [tools] switches apply to defined tools
-// only, an undefined name stays the plain unknown tool.
+// name is not a tool of this server at all — the per-tool switches apply to defined
+// tools only, an undefined name stays the plain unknown tool.
 func lookupTool(name string) (toolEntry, bool) {
 	for _, entry := range toolRegistry {
 		if ToolName(entry.key) == name {
@@ -1026,20 +1066,43 @@ func lookupTool(name string) (toolEntry, bool) {
 	return toolEntry{}, false
 }
 
-// ToolEnabled reports whether a tool is switched on in the [tools] section (the key is
-// the tool name, the value is parsed like the other INI booleans). A tool the section
-// does not name keeps the default — enabled — so adding the section changes nothing
-// until a tool is explicitly switched off. The map is written while the config loads,
-// before serving, and is read-only while handlers run.
+// ToolEnabled reports whether a tool is switched on — the enable key of its own
+// [tool:<name>] section, parsed like the other INI booleans. A tool no section names
+// keeps the default — enabled — so the sections change nothing until a tool is
+// explicitly switched off. The map is written while the config loads, before serving,
+// and is read-only while handlers run.
 func ToolEnabled(name string) bool {
-	if enabled, ok := Cfg.Tools[name]; ok {
-		return enabled
+	if settings, ok := Cfg.Tools[toolKey(name)]; ok {
+		return settings.Enable
 	}
-	return true
+	return defaultToolEnable
+}
+
+// ToolEcho reports whether a tool puts the command line it ran at the top of its
+// answer — the echo key of the same section, the same INI booleans, and the same
+// rule for a tool no section names: it keeps the default. With echo off the command
+// tools answer with the results only — the exit code, stdout and stderr.
+func ToolEcho(name string) bool {
+	if settings, ok := Cfg.Tools[toolKey(name)]; ok {
+		return settings.Echo
+	}
+	return defaultToolEcho
+}
+
+// The defaults a [tool:<name>] section keeps for every key it does not write.
+const (
+	defaultToolEnable = true
+	defaultToolEcho   = true
+)
+
+// toolKey is the spelling a tool's settings are filed under: the plain tool name, lower
+// case — which is also what the INI reader reads out of a [tool:<name>] header.
+func toolKey(name string) string {
+	return strings.ToLower(strings.TrimSpace(name))
 }
 
 func handleListTools(req *MCPRequest) *MCPResponse {
-	// the [tools] section decides which tools are announced; a tool that is switched
+	// the per-tool sections decide which tools are announced; a tool that is switched
 	// off is not in the list, and tools/call will refuse it too (see handleToolsCall)
 	tools := ListToolsResponse{Tools: []Tool{}}
 	for _, entry := range toolRegistry {
@@ -1064,20 +1127,20 @@ func handleToolsCall(req *MCPRequest) *MCPResponse {
 		return makeError(req.ID, -32602, "Invalid params", "Failed to parse parameters")
 	}
 
-	// the [tools] section decides what is reachable: a tool that is switched off is
+	// the per-tool sections decide what is reachable: a tool that is switched off is
 	// not announced through tools/list, and a direct call does not reach its handler
 	// either — it is refused the way an unknown tool is
 	entry, defined := lookupTool(params.Name)
 	if !defined {
 		return makeError(req.ID, -32602, "Invalid params", "Unknown tool: "+params.Name)
 	}
-	// the switch is checked against the [tools] key, not the announced name — the key is
-	// what the operator writes, and it does not carry the server prefix
+	// the switch is checked against the plain tool name, not the announced name — the
+	// name the operator writes does not carry the server prefix
 	if !ToolEnabled(entry.key) {
 		return makeError(req.ID, -32602, "Invalid params", "Tool disabled: "+params.Name)
 	}
 
-	result, execErr := entry.handler(params.Arguments)
+	text, execErr := entry.handler(params.Arguments)
 	if execErr != nil {
 		if entry.key == "edit_file" {
 			// the file tool follows the standard: bad input is -32602, a failure to
@@ -1094,7 +1157,7 @@ func handleToolsCall(req *MCPRequest) *MCPResponse {
 			"content": []map[string]interface{}{
 				{
 					"type": "text",
-					"text": FormatResult(result),
+					"text": text,
 				},
 			},
 			"isError": false,
@@ -1127,34 +1190,6 @@ func toolError(id interface{}, err error) *MCPResponse {
 			},
 			"isError": true,
 		},
-	}
-}
-
-// FormatResult renders an execution result as the MCP text content block.
-// Both stdout and stderr are always part of the result — stderr is reported
-// whatever the exit code was, so a successful run that wrote warnings or
-// diagnostics to stderr still gets them back to the caller.
-func FormatResult(result interface{}) string {
-	switch r := result.(type) {
-	case ExecResult:
-		var sb strings.Builder
-		sb.WriteString(fmt.Sprintf("Command executed: %s\n", r.Executed))
-		sb.WriteString(fmt.Sprintf("Exit code: %d\n", r.ExitCode))
-		if r.Stdout != "" {
-			sb.WriteString(fmt.Sprintf("\n--- STDOUT ---\n%s", r.Stdout))
-		}
-		// The section is always emitted, even when stderr is empty, so the caller
-		// can tell "nothing on stderr" from "stderr was dropped"
-		sb.WriteString("\n--- STDERR ---\n")
-		sb.WriteString(r.Stderr)
-		return sb.String()
-	case *EditResult:
-		// edit_file returns exactly the git-style diff the standard tool puts into its
-		// text block ("No modification" when the edits turned out to be a no-op)
-		return r.Diff
-	default:
-		b, _ := json.MarshalIndent(result, "", "  ")
-		return string(b)
 	}
 }
 

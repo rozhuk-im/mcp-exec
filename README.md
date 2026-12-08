@@ -34,8 +34,8 @@ clients out, not the client you already trust.
   only `edit_file` is confined, and only to `allowed_dirs`.
 - Command output and file contents travel back into the model's context, so
   whatever the server can read may leave this machine inside the next prompt.
-- Run as a dedicated unprivileged user rather than root, and switch off every
-  tool you do not use (`[tools]`) — a tool that is off cannot be called.
+- Run as a dedicated unprivileged user rather than root, and switch off every tool
+  you do not use (its own `[tool:<name>]` section) — a tool that is off cannot be called.
 - The project comes with no warranty of any kind (see `LICENSE`) and the author
   accepts no liability for what an executed command does to your system.
 
@@ -51,9 +51,12 @@ clients out, not the client you already trust.
 - **Flexible Configuration**: INI format configuration file with environment variable
   overrides and command-line flags (`--config`, `--user`, `--group`, `--pidfile`,
   `--daemon`; precedence: flag > env > file > defaults)
-- **Per-Tool Switches** (`[tools]` section): every tool can be switched on or off; a
-  tool that is switched off is not announced through `tools/list` and a direct call to
-  it is refused (`MCP_EXEC_DISABLED_TOOLS` is the env override for the section)
+- **Per-Tool Sections** (`[tool:<name>]`, one per tool): `enable` switches a tool on or
+  off — one switched off is not announced through `tools/list` and a direct call to it is
+  refused (`MCP_EXEC_DISABLED_TOOLS` is the env override for `enable`) — and the two command
+  tools answer with the command line they ran only while `echo` is on, `echo = false` leaving
+  the results only. The shipped config starts with `exec` off: `shell` is the simpler, more
+  universal and more efficient of the two command tools
 - **Security Features**:
   - API key authentication (constant-time comparison)
   - Optional chroot isolation for command execution (Linux and the BSDs —
@@ -231,17 +234,23 @@ allowed_dirs =
 ; Largest file the file tool will read, in bytes (default: 10485760 = 10MB)
 max_file_size = 10485760
 
-[tools]
-; Per-tool switches — the key is the tool name, the value is parsed like the
-; other INI booleans (true/1/yes/on are on, anything else is off). A tool that
-; is switched off is not announced through tools/list, and a direct call to it
-; is refused; a tool the section does not name keeps the default (enabled). The
-; key is the plain tool name — the title each tool reports; tools/list announces
-; <server_name>-<tool> (the dots of the server name read as underscores, the
-; whole name kept within 64 characters).
-exec = true
-shell = true
-edit_file = true
+[tool:exec]
+; Per-tool sections — one section per tool, named by its plain tool name. enable is the
+; switch (a tool switched off is not announced through tools/list, and a direct call to it
+; is refused); the two command tools have a second key, echo, which puts the command line
+; they ran at the top of the answer — with echo = false the answer is the results only, the
+; exit code and the two outputs. A tool no section names keeps both defaults (on, on).
+; exec ships off: shell is the simpler, more universal and more efficient of the two command
+; tools — one call takes a whole command line, pipes and redirection included.
+enable = false
+echo = false
+
+[tool:shell]
+enable = true
+echo = false
+
+[tool:edit_file]
+enable = true
 ```
 
 ### Command-Line Flags
@@ -283,7 +292,7 @@ All configuration options can be overridden via environment variables
 | `MCP_EXEC_GROUP` | Group to drop to before serving — a name or a numeric ID (unix platforms) |
 | `MCP_EXEC_ALLOWED_DIRS` | Roots the `edit_file` tool is confined to (comma-separated) |
 | `MCP_EXEC_MAX_FILE_SIZE` | Largest file `edit_file` will read, in bytes |
-| `MCP_EXEC_DISABLED_TOOLS` | Tools to switch off (comma-separated names), overrides the `[tools]` section |
+| `MCP_EXEC_DISABLED_TOOLS` | Tools to switch off (comma-separated names), overrides the `enable` key of their `[tool:<name>]` sections |
 | `MCP_EXEC_DAEMON` | Run as daemon (true/false/1/0/yes/no/on/off) |
 | `MCP_EXEC_PIDFILE` | Process ID file — written at startup, taken back at shutdown |
 | `MCP_EXEC_LOG_MODE` | Log mode: `stdout`, `file`, `syslog` |
@@ -350,7 +359,7 @@ name is what `initialize` reports (see above); a client takes the name from
     "content": [
       {
         "type": "text",
-        "text": "Command executed: ls\nExit code: 0\n\n--- STDOUT ---\ntotal 8\n..."
+        "text": "Exit code: 0\n\n--- STDOUT ---\ntotal 8\n..."
       }
     ],
     "isError": false
@@ -363,6 +372,11 @@ name is what `initialize` reports (see above); a client takes the name from
 the `--- STDERR ---` section is emitted even when nothing was written there — so a client
 can tell "nothing on stderr" from "stderr was dropped". `isError` stays `false`: a non-zero
 exit code is a normal outcome for an exec server, not a transport error.
+
+**The `Command executed:` line on top is the tool's own `echo` switch** (`[tool:exec] echo`,
+`[tool:shell] echo`, default on). With `echo = false` the answer is the results only — the
+exit code and the two outputs — which is what the example above shows, the shipped config
+having it off. A run the timeout cut short says so whatever echo says.
 
 **A tool that cannot do its job answers with `isError: true`.** For the file tool this
 follows the protocol: an execution failure (the file is missing, a read or a write failed,
@@ -392,15 +406,16 @@ Every tool carries the `2025-06-18` annotation hints (`readOnlyHint`, `destructi
 `idempotentHint`, `openWorldHint`), so a client can see what a call is allowed to do before
 making it.
 
-Every tool can be switched on or off in the `[tools]` section (the key is the tool name,
-the value is parsed like the other INI booleans). A tool that is switched off is not
-announced through `tools/list`, and a direct `tools/call` does not reach its handler
-either — it is refused the way an unknown tool is.
+Every tool has its own `[tool:<name>]` section — `enable` is the switch, parsed like the
+other INI booleans, and a tool that is switched off is not announced through `tools/list`,
+and a direct `tools/call` does not reach its handler either — it is refused the way an
+unknown tool is. The two command tools have a second key, `echo`: with it off the report is
+the results only. Both keys default to on, and a tool no section names keeps both defaults.
 
 A tool answers to the announced name — `<server_name>-<tool>`, the server name being
 what `initialize` reports (see above), its dots written as underscores and the whole
 name kept within 64 characters, so a server name too long for that loses its end. The
-`[tools]` keys and `MCP_EXEC_DISABLED_TOOLS` stay the plain tool names: what the
+`[tool:<name>]` section names and `MCP_EXEC_DISABLED_TOOLS` stay the plain tool names: what
 operator writes does not depend on which machine the call lands on, and the plain name
 is also what every tool reports as its `title` — the field a client shows a human,
 `name` being the one a call carries. Every tool description names the server it runs
@@ -418,7 +433,8 @@ Execute a program directly with arguments, on `name`.
   escape the new root)
 - `timeout` (optional): Timeout in seconds (default: 60)
 
-**Returns:** the process report — `Command executed`, `Exit code`, `--- STDOUT ---`,
+**Returns:** the process report — `Command executed` while `[tool:exec] echo` is on (the
+shipped config has it off, which leaves the results only), `Exit code`, `--- STDOUT ---`,
 `--- STDERR ---`; stdout and stderr are always included, whatever the exit code was.
 A process that could not be started — the program is not in `PATH`, the path in
 `command` does not exist, the working directory is missing — comes back as the
@@ -444,9 +460,10 @@ Execute a command through shell interpreter, on `name`.
 - `dir` (optional): Working directory
 - `timeout` (optional): Timeout in seconds
 
-**Returns:** the same report as `exec` — stdout and stderr are always returned, whatever
-the exit code was — and the same JSON-RPC error `-32000` when the shell or the working
-directory does not exist, so the process never started.
+**Returns:** the same report as `exec` — the command line on top while `[tool:shell] echo` is
+on (the shipped config has it off), then the exit code and both outputs, whatever the exit
+code was — and the same JSON-RPC error `-32000` when the shell or the working directory does
+not exist, so the process never started.
 
 **Example:**
 ```json

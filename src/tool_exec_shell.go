@@ -8,12 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // This file implements the two command tools of this server: exec runs a program
 // directly with arguments, shell hands the command line to a shell interpreter. They
-// share everything the run itself needs — the result type, the working directory and
+// share everything the run itself needs — the report renderer, the working directory and
 // process-group settings, the run-or-timeout wait — so the two of them live in one
 // file, the way tool_edit_file.go holds the file tool. Both tools are RCE by
 // design: what the caller names is what runs, and no roots confine them, which is
@@ -38,18 +39,10 @@ type ShellParams struct {
 	Timeout int      `json:"timeout"`
 }
 
-// ExecResult represents the result of command execution
-type ExecResult struct {
-	Stdout   string `json:"stdout"`
-	Stderr   string `json:"stderr"`
-	ExitCode int    `json:"exit_code"`
-	Executed string `json:"executed"`
-}
-
 // execTool and shellTool are the tool definitions, worded the way the standard tools
 // are worded; they mirror editFileTool() in tool_edit_file.go, so every tool the
-// server defines is a function of its own. The key is the [tools] name, the argument
-// ToolName builds the announced name from, and the title the tool reports.
+// server defines is a function of its own. The key is the [tool:<name>] section name, the
+// argument ToolName builds the announced name from, and the title the tool reports.
 func execTool() Tool {
 	key := "exec"
 	return Tool{
@@ -89,7 +82,7 @@ func execTool() Tool {
 }
 
 func shellTool() Tool {
-	key := "shell" // the [tools] name, the argument of ToolName, the title
+	key := "shell" // the [tool:shell] name, the argument of ToolName, the title
 	return Tool{
 		Name:        ToolName(key),
 		Title:       key,
@@ -125,14 +118,14 @@ func shellTool() Tool {
 	}
 }
 
-func executeCommand(params json.RawMessage) (interface{}, error) {
+func executeCommand(params json.RawMessage) (string, error) {
 	var p ExecParams
 	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, fmt.Errorf("invalid parameters: %w", err)
+		return "", fmt.Errorf("invalid parameters: %w", err)
 	}
 
 	if p.Command == "" {
-		return nil, errors.New("command is required")
+		return "", errors.New("command is required")
 	}
 
 	// Build command
@@ -154,17 +147,17 @@ func executeCommand(params json.RawMessage) (interface{}, error) {
 	// Working directory, chroot, process group
 	applyProcSettings(cmd, p.Dir)
 
-	return runWithTimeout(cmd, p.Command, p.Timeout, &stdoutBuf, &stderrBuf)
+	return runWithTimeout(cmd, "exec", p.Command, p.Timeout, &stdoutBuf, &stderrBuf)
 }
 
-func executeShell(params json.RawMessage) (interface{}, error) {
+func executeShell(params json.RawMessage) (string, error) {
 	var p ShellParams
 	if err := json.Unmarshal(params, &p); err != nil {
-		return nil, fmt.Errorf("invalid parameters: %w", err)
+		return "", fmt.Errorf("invalid parameters: %w", err)
 	}
 
 	if p.Command == "" {
-		return nil, errors.New("command is required")
+		return "", errors.New("command is required")
 	}
 
 	if p.Shell == "" {
@@ -189,7 +182,7 @@ func executeShell(params json.RawMessage) (interface{}, error) {
 	// Working directory, chroot, process group
 	applyProcSettings(cmd, p.Dir)
 
-	return runWithTimeout(cmd, p.Command, p.Timeout, &stdoutBuf, &stderrBuf)
+	return runWithTimeout(cmd, "shell", p.Command, p.Timeout, &stdoutBuf, &stderrBuf)
 }
 
 // ResolveDir computes the working directory, guarding against path traversal.
@@ -218,7 +211,9 @@ func applyProcSettings(cmd *exec.Cmd, dir string) {
 // runWithTimeout runs the command and waits for completion or timeout. A command
 // that ran is reported whatever its exit code was; a command that could not be
 // started (program not found, missing path/working directory) comes back as an error.
-func runWithTimeout(cmd *exec.Cmd, executed string, timeoutSec int, stdoutBuf, stderrBuf *bytes.Buffer) (interface{}, error) {
+// key is the tool the run belongs to — its own [tool:<name>] section decides how the
+// answer is spelled (see reportText).
+func runWithTimeout(cmd *exec.Cmd, key, executed string, timeoutSec int, stdoutBuf, stderrBuf *bytes.Buffer) (string, error) {
 	var timeout time.Duration
 	if timeoutSec > 0 {
 		timeout = time.Duration(timeoutSec) * time.Second
@@ -235,13 +230,9 @@ func runWithTimeout(cmd *exec.Cmd, executed string, timeoutSec int, stdoutBuf, s
 	case err := <-done:
 		// stdout/stderr are reported whatever the exit code was — a successful
 		// run that wrote to stderr is not an error, and stderr must not be lost
-		result := ExecResult{
-			Stdout:   stdoutBuf.String(),
-			Stderr:   stderrBuf.String(),
-			Executed: executed,
-		}
+		exitCode := 0
 		if cmd.ProcessState != nil {
-			result.ExitCode = cmd.ProcessState.ExitCode()
+			exitCode = cmd.ProcessState.ExitCode()
 		}
 		if err != nil {
 			var exitErr *exec.ExitError
@@ -254,10 +245,10 @@ func runWithTimeout(cmd *exec.Cmd, executed string, timeoutSec int, stdoutBuf, s
 			// nowhere (the caller sees it as the JSON-RPC error -32000 in handleToolsCall)
 			if !errors.As(err, &exitErr) {
 				logPrintf("exec error for %q: %v", executed, err)
-				return nil, err
+				return "", err
 			}
 		}
-		return result, nil
+		return reportText(key, executed, exitCode, stdoutBuf.String(), stderrBuf.String(), ""), nil
 	case <-time.After(timeout):
 		if cmd.Process != nil {
 			if kerr := KillChild(cmd); kerr != nil {
@@ -269,11 +260,29 @@ func runWithTimeout(cmd *exec.Cmd, executed string, timeoutSec int, stdoutBuf, s
 		case <-done:
 		case <-time.After(2 * time.Second):
 		}
-		return ExecResult{
-			Stdout:   stdoutBuf.String(),
-			Stderr:   stderrBuf.String(),
-			ExitCode: -1,
-			Executed: executed + " (timeout)",
-		}, nil
+		return reportText(key, executed, -1, stdoutBuf.String(), stderrBuf.String(),
+			fmt.Sprintf("Timed out: killed after %d seconds", int(timeout.Seconds()))), nil
 	}
+}
+
+// reportText is the answer of the two command tools, spelled in the file that owns
+// them: the exit code, then stdout, then stderr. The command line they belong to goes
+// on top of it only while the tool's [tool:<name>] echo is on — with it off the answer
+// is the results only. The STDERR section is always there, so a caller can tell
+// "nothing on stderr" from "stderr was dropped", and a run the timeout cut short says
+// so whatever echo says.
+func reportText(key, executed string, exitCode int, stdout, stderr, note string) string {
+	var sb strings.Builder
+	if ToolEcho(key) {
+		sb.WriteString("Command executed: " + executed + "\n")
+	}
+	sb.WriteString(fmt.Sprintf("Exit code: %d\n", exitCode))
+	if note != "" {
+		sb.WriteString(note + "\n")
+	}
+	if stdout != "" {
+		sb.WriteString(fmt.Sprintf("\n--- STDOUT ---\n%s", stdout))
+	}
+	sb.WriteString(fmt.Sprintf("\n--- STDERR ---\n%s", stderr))
+	return sb.String()
 }

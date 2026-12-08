@@ -13,7 +13,7 @@ import (
 // alphabet a tool name is kept inside has no dot — and the whole name kept within 64
 // characters, which a server name too long for that pays for out of its own end. Each
 // tool also carries the title the protocol added: the plain tool name, which is also
-// what the operator writes in the [tools] section, so one tool has two spellings and
+// what the operator writes in the tool's own section, so one tool has two spellings and
 // the registry is the place where both are resolved. The server name in these tests
 // comes from a config file, so nothing here depends on the machine the suite runs on.
 
@@ -41,7 +41,7 @@ func TestToolNamesCarryTheServerPrefix(t *testing.T) {
 	}
 
 	want := []string{"srv_example_com-exec", "srv_example_com-shell", "srv_example_com-edit_file"}
-	keys := []string{"exec", "shell", "edit_file"} // the plain name: the [tools] key, and the title
+	keys := []string{"exec", "shell", "edit_file"} // the plain name: the section name, and the title
 	if len(result.Tools) != len(want) {
 		t.Fatalf("all three tools must be announced, got %v", result.Tools)
 	}
@@ -95,8 +95,8 @@ func TestToolCallUsesTheAnnouncedName(t *testing.T) {
 func TestBareToolNameIsNotANameOfThisServer(t *testing.T) {
 	configWithAName(t)
 
-	// the prefix is part of the name, so the plain tool name — what the [tools]
-	// section is keyed on — is not a name a call can use, and is refused the way any
+	// the prefix is part of the name, so the plain tool name — what the per-tool
+	// sections are keyed on — is not a name a call can use, and is refused the way any
 	// unknown tool is
 	req := &mcpxec.MCPRequest{
 		JSONRPC: "2.0",
@@ -123,7 +123,7 @@ func TestDisabledToolIsRefusedByTheAnnouncedName(t *testing.T) {
 	// the switch is written as the plain tool key, and must still reach the tool when
 	// the call comes in with the prefix — a switch checked against the announced name
 	// would default to enabled and the tool would run
-	path := iniFile(t, "[server]\nname = "+testServerName+"\n\n[tools]\nexec = off\n")
+	path := iniFile(t, "[server]\nname = "+testServerName+"\n\n[tool:exec]\nenable = off\n")
 
 	if err := mcpxec.LoadConfig(path); err != nil {
 		t.Fatalf("load config: %v", err)

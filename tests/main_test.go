@@ -1,7 +1,6 @@
 package mcpxec_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -288,54 +287,61 @@ func TestCheckAuth(t *testing.T) {
 	}
 }
 
-func TestFormatResult(t *testing.T) {
-	result := mcpxec.ExecResult{
-		Stdout:   "hello\n",
-		Stderr:   "some warning\n",
-		ExitCode: 0,
-		Executed: "echo hello",
+// The report the two command tools answer with, seen the way a client sees it: while the
+// tool's echo is on — the default — it starts with the command line they ran, then comes
+// the exit code, then stdout, then stderr.
+func TestCommandToolReport(t *testing.T) {
+	needShell(t)
+
+	resp := callExecTool(t, "shell", `{"command":"echo hello; echo some warning >&2","timeout":30}`)
+	if resp.Error != nil {
+		t.Fatalf("expected a tool result, got a JSON-RPC error: %v", resp.Error)
 	}
 
-	formatted := mcpxec.FormatResult(result)
-
-	if formatted == "" {
-		t.Error("Expected non-empty formatted result")
-	}
-
-	if !bytes.Contains([]byte(formatted), []byte("hello")) {
-		t.Error("Expected formatted result to contain stdout")
-	}
-
-	if !bytes.Contains([]byte(formatted), []byte("Exit code")) {
-		t.Error("Expected formatted result to contain exit code")
-	}
-
-	if !bytes.Contains([]byte(formatted), []byte("STDERR")) {
-		t.Error("Expected formatted result to contain stderr section")
+	text := resultText(t, resp)
+	for _, want := range []string{
+		"Command executed: echo hello; echo some warning >&2", // the echo line, the default
+		"Exit code: 0",
+		"--- STDOUT ---\nhello",
+		"--- STDERR ---\nsome warning",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("the report must contain %q, got %q", want, text)
+		}
 	}
 }
 
-func TestFormatResultStderrWhateverExitCode(t *testing.T) {
-	// stderr is always part of the result: on a successful run (exit code 0),
-	// on a failing one, and even when the process wrote nothing to stderr —
-	// so the caller can tell "nothing on stderr" from "stderr was dropped"
+func TestCommandToolStderrWhateverExitCode(t *testing.T) {
+	// stderr is always part of the report: on a successful run (exit code 0), on a
+	// failing one, and even when the process wrote nothing to stderr — so the caller
+	// can tell "nothing on stderr" from "stderr was dropped"
+	needShell(t)
+
 	cases := []struct {
-		result mcpxec.ExecResult
-		want   string
+		command string
+		code    string
+		want    string
 	}{
-		{mcpxec.ExecResult{Stdout: "out\n", Stderr: "warning\n", ExitCode: 0, Executed: "echo hello"}, "warning\n"},
-		{mcpxec.ExecResult{Stdout: "", Stderr: "boom\n", ExitCode: 3, Executed: "false"}, "boom\n"},
-		{mcpxec.ExecResult{Stdout: "out\n", Stderr: "", ExitCode: 0, Executed: "true"}, ""},
+		{"echo out; echo warning >&2", "Exit code: 0", "warning"},
+		{"echo out; echo boom >&2; exit 3", "Exit code: 3", "boom"},
+		{"echo out", "Exit code: 0", ""},
 	}
 
 	for _, c := range cases {
-		formatted := mcpxec.FormatResult(c.result)
-
-		if !strings.Contains(formatted, "--- STDERR ---") {
-			t.Errorf("exit code %d: stderr section must always be present, got %q", c.result.ExitCode, formatted)
+		resp := callExecTool(t, "shell", `{"command":"`+c.command+`","timeout":30}`)
+		if resp.Error != nil {
+			t.Fatalf("%s: expected a tool result, got a JSON-RPC error: %v", c.command, resp.Error)
 		}
-		if c.want != "" && !strings.Contains(formatted, c.want) {
-			t.Errorf("exit code %d: stderr content must be returned, got %q", c.result.ExitCode, formatted)
+
+		text := resultText(t, resp)
+		if !strings.Contains(text, c.code) {
+			t.Errorf("%s: the exit code must be reported, got %q", c.command, text)
+		}
+		if !strings.Contains(text, "--- STDERR ---") {
+			t.Errorf("%s: the stderr section must always be present, got %q", c.command, text)
+		}
+		if c.want != "" && !strings.Contains(text, c.want) {
+			t.Errorf("%s: stderr content must be returned, got %q", c.command, text)
 		}
 	}
 }

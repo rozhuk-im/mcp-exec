@@ -11,9 +11,12 @@ import (
 	mcpxec "github.com/mcp-exec/src"
 )
 
-// Tests for the [tools] section — the per-tool switches. A tool that is switched
-// off is not announced through tools/list, and a direct tools/call does not reach
-// its handler either; a tool the section does not name keeps the default (enabled).
+// Tests for the per-tool sections — [tool:<name>], one section per tool, the tool named
+// by its plain name. The enable key is the switch: a tool that is switched off is not
+// announced through tools/list, and a direct tools/call does not reach its handler
+// either; a tool no section names keeps the default (enabled). The echo key belongs to
+// the two command tools — with it off the report is the results only. A tool no section
+// names keeps that default too (echo on).
 
 // configForTest pins the process-wide config for one test and restores it
 // afterwards (the tests share the global Cfg), so a test may replace the Tools
@@ -36,8 +39,8 @@ func iniFile(t *testing.T, content string) string {
 }
 
 // callTool runs a tools/call round trip for a named tool through the exported API,
-// the same path an MCP client takes — toolName is the [tools] key, and the request
-// carries it the way the server announces it.
+// the same path an MCP client takes — toolName is the plain name the section is named
+// for, and the request carries it the way the server announces it.
 func callTool(t *testing.T, toolName, args string) *mcpxec.MCPResponse {
 	t.Helper()
 	req := &mcpxec.MCPRequest{
@@ -66,37 +69,65 @@ func toolNames(t *testing.T, resp *mcpxec.MCPResponse) []string {
 	return names
 }
 
-func TestToolsSectionParsesSwitches(t *testing.T) {
+func TestToolSectionsParseKeys(t *testing.T) {
 	configForTest(t)
 	t.Setenv("MCP_EXEC_PORT", "") // pin the env override so the assertions below hold
-	path := iniFile(t, "[server]\nport = 9999\n\n[tools]\nexec = off\nshell = yes\nedit_file = true\nmystery_tool = false\n")
+	t.Setenv("MCP_EXEC_DISABLED_TOOLS", "")
+	path := iniFile(t, "[server]\nport = 9999\n\n[tool:exec]\nenable = off\n\n[tool:shell]\nenable = yes\n\n[tool:edit_file]\nenable = true\necho = off\n\n[tool:mystery_tool]\nenable = off\n")
 
 	if err := mcpxec.LoadConfig(path); err != nil {
 		t.Fatalf("load config: %v", err)
 	}
 	if mcpxec.Cfg.Port != 9999 {
-		t.Errorf("the [tools] section must not confuse the reader, port should stay 9999, got %d", mcpxec.Cfg.Port)
+		t.Errorf("a per-tool section must not confuse the reader, port should stay 9999, got %d", mcpxec.Cfg.Port)
 	}
 	if mcpxec.ToolEnabled("exec") {
-		t.Error("exec = off must switch the tool off")
+		t.Error("enable = off must switch the tool off")
 	}
 	if !mcpxec.ToolEnabled("shell") {
-		t.Error("shell = yes must switch the tool on")
+		t.Error("enable = yes must switch the tool on")
 	}
 	if !mcpxec.ToolEnabled("edit_file") {
-		t.Error("edit_file = true must keep the tool on")
+		t.Error("enable = true must keep the tool on")
 	}
 	if !mcpxec.ToolEnabled("unmentioned_tool") {
-		t.Error("a name the section does not list keeps the default (enabled)")
+		t.Error("a tool no section names keeps the default (enabled)")
 	}
 	if mcpxec.ToolEnabled("mystery_tool") {
-		t.Error("mystery_tool = false must be recorded even for a tool that does not exist")
+		t.Error("enable = false must be recorded even for a tool that does not exist")
+	}
+	// a section writing one key leaves the other one at its default
+	if !mcpxec.ToolEcho("exec") {
+		t.Error("a section that did not write echo keeps the default (on)")
+	}
+	if mcpxec.ToolEcho("edit_file") {
+		t.Error("echo = off must be recorded")
+	}
+	if !mcpxec.ToolEcho("mystery_tool") {
+		t.Error("a section that wrote only enable keeps the echo default (on)")
+	}
+}
+
+func TestToolSectionWritesOneKeyOnly(t *testing.T) {
+	// the same rule from the other side: the key the section does not write keeps the
+	// default, whatever that key is
+	configForTest(t)
+	path := iniFile(t, "[tool:shell]\necho = off\n")
+
+	if err := mcpxec.LoadConfig(path); err != nil {
+		t.Fatalf("load config: %v", err)
+	}
+	if !mcpxec.ToolEnabled("shell") {
+		t.Error("a section that did not write enable keeps the default (on)")
+	}
+	if mcpxec.ToolEcho("shell") {
+		t.Error("echo = off must switch the echo off")
 	}
 }
 
 func TestToolsListSkipsDisabledTool(t *testing.T) {
 	configForTest(t)
-	mcpxec.Cfg.Tools = map[string]bool{"shell": false}
+	mcpxec.Cfg.Tools = map[string]mcpxec.ToolSettings{"shell": {Enable: false, Echo: true}}
 
 	resp := mcpxec.HandleRequest(&mcpxec.MCPRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
 	names := strings.Join(toolNames(t, resp), ",")
@@ -107,7 +138,7 @@ func TestToolsListSkipsDisabledTool(t *testing.T) {
 
 func TestToolsListEmptyWhenAllToolsOff(t *testing.T) {
 	configForTest(t)
-	mcpxec.Cfg.Tools = map[string]bool{"exec": false, "shell": false, "edit_file": false}
+	mcpxec.Cfg.Tools = map[string]mcpxec.ToolSettings{"exec": {Enable: false, Echo: true}, "shell": {Enable: false, Echo: true}, "edit_file": {Enable: false, Echo: true}}
 
 	resp := mcpxec.HandleRequest(&mcpxec.MCPRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})
 	if len(toolNames(t, resp)) != 0 {
@@ -126,7 +157,7 @@ func TestToolsListEmptyWhenAllToolsOff(t *testing.T) {
 
 func TestDisabledToolCallIsRefused(t *testing.T) {
 	configForTest(t)
-	mcpxec.Cfg.Tools = map[string]bool{"exec": false}
+	mcpxec.Cfg.Tools = map[string]mcpxec.ToolSettings{"exec": {Enable: false, Echo: true}}
 
 	// the handler must not run: touch would have created the marker file
 	marker := filepath.Join(t.TempDir(), "must_not_exist")
@@ -152,10 +183,10 @@ func TestDisabledToolCallIsRefused(t *testing.T) {
 	}
 }
 
-func TestEnvDisabledToolsOverrideTheSection(t *testing.T) {
+func TestEnvDisabledToolsOverrideTheSections(t *testing.T) {
 	configForTest(t)
 	t.Setenv("MCP_EXEC_DISABLED_TOOLS", "shell,edit_file")
-	path := iniFile(t, "[tools]\nshell = true\nexec = false\n")
+	path := iniFile(t, "[tool:shell]\nenable = true\n\n[tool:exec]\nenable = false\n")
 
 	if err := mcpxec.LoadConfig(path); err != nil {
 		t.Fatalf("load config: %v", err)
@@ -169,11 +200,15 @@ func TestEnvDisabledToolsOverrideTheSection(t *testing.T) {
 	if mcpxec.ToolEnabled("exec") {
 		t.Error("a tool the section switched off stays off")
 	}
+	// and the tool the env switched off keeps the echo default it never wrote
+	if !mcpxec.ToolEcho("edit_file") {
+		t.Error("the env override says nothing about echo, the default must hold")
+	}
 }
 
 func TestDisabledToolNeighboursStayReachable(t *testing.T) {
 	configForTest(t)
-	mcpxec.Cfg.Tools = map[string]bool{"exec": false}
+	mcpxec.Cfg.Tools = map[string]mcpxec.ToolSettings{"exec": {Enable: false, Echo: true}}
 
 	// the positive control: only the switched-off tool is affected
 	names := strings.Join(toolNames(t, mcpxec.HandleRequest(&mcpxec.MCPRequest{JSONRPC: "2.0", ID: 1, Method: "tools/list"})), ",")
@@ -193,5 +228,82 @@ func TestDisabledToolNeighboursStayReachable(t *testing.T) {
 	}
 	if text := resultText(t, resp); !strings.Contains(text, "reachable") {
 		t.Errorf("the enabled neighbour must still run its command, got %q", text)
+	}
+}
+
+func TestEchoOnPutsTheCommandLineOnTop(t *testing.T) {
+	// the default: the report starts with the command line the tool ran
+	configForTest(t)
+	mcpxec.Cfg.Tools = map[string]mcpxec.ToolSettings{"shell": {Enable: true, Echo: true}}
+	needShell(t)
+
+	resp := callTool(t, "shell", `{"command":"echo out; echo warn >&2","timeout":30}`)
+	if resp.Error != nil {
+		t.Fatalf("the tool must answer, got JSON-RPC error %v", resp.Error)
+	}
+
+	text := resultText(t, resp)
+	if !strings.HasPrefix(text, "Command executed: echo out; echo warn >&2\n") {
+		t.Errorf("echo on puts the command line first, got %q", text)
+	}
+	if !strings.Contains(text, "Exit code: 0") || !strings.Contains(text, "warn") {
+		t.Errorf("the results must be reported too, got %q", text)
+	}
+}
+
+func TestEchoOffReturnsResultsOnly(t *testing.T) {
+	// echo off: the answer is the exit code, stdout and stderr — what was passed for
+	// the run is not put back into it
+	configForTest(t)
+	mcpxec.Cfg.Tools = map[string]mcpxec.ToolSettings{"shell": {Enable: true, Echo: false}}
+	needShell(t)
+
+	resp := callTool(t, "shell", `{"command":"echo out; echo warn >&2","timeout":30}`)
+	if resp.Error != nil {
+		t.Fatalf("the tool must answer, got JSON-RPC error %v", resp.Error)
+	}
+
+	text := resultText(t, resp)
+	if strings.Contains(text, "Command executed") {
+		t.Errorf("echo off must keep the command line out of the answer, got %q", text)
+	}
+	if !strings.HasPrefix(text, "Exit code: 0\n") {
+		t.Errorf("the answer must start with the results, got %q", text)
+	}
+	if !strings.Contains(text, "--- STDOUT ---\nout\n") || !strings.Contains(text, "--- STDERR ---\nwarn\n") {
+		t.Errorf("both outputs must be reported, got %q", text)
+	}
+}
+
+func TestEchoOffStillNamesTheTimeout(t *testing.T) {
+	// the timeout marker is the one thing the command line used to carry, so it has to
+	// survive the echo being off — otherwise a killed run reads like a plain exit
+	configForTest(t)
+	mcpxec.Cfg.Tools = map[string]mcpxec.ToolSettings{"shell": {Enable: true, Echo: false}}
+	needShell(t)
+
+	resp := callTool(t, "shell", `{"command":"sleep 5","timeout":1}`)
+	if resp.Error != nil {
+		t.Fatalf("a timeout is a result, not a JSON-RPC error, got %v", resp.Error)
+	}
+
+	text := resultText(t, resp)
+	if strings.Contains(text, "Command executed") {
+		t.Errorf("echo off must keep the command line out of the answer, got %q", text)
+	}
+	if !strings.Contains(text, "Exit code: -1") {
+		t.Errorf("a killed run is reported with exit code -1, got %q", text)
+	}
+	if !strings.Contains(text, "Timed out") {
+		t.Errorf("the answer must say the run was cut short, got %q", text)
+	}
+}
+
+// needShell skips the test when this platform has no /bin/sh — the shell tool's
+// documented default, which the tests below run their commands through.
+func needShell(t *testing.T) {
+	t.Helper()
+	if _, err := exec.LookPath("/bin/sh"); err != nil {
+		t.Skip("/bin/sh is not available on this platform")
 	}
 }

@@ -258,15 +258,9 @@ func TestExecuteEditFileAppliesEditsBottomUp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	result, ok := res.(*mcpxec.EditResult)
-	if !ok {
-		t.Fatalf("expected *mcpxec.EditResult, got %T", res)
-	}
-	if !result.Changed {
-		t.Error("the edits changed the file, Changed must be true")
-	}
-	if result.DryRun {
-		t.Error("dryRun was not requested")
+	// the diff the tool returns is the answer itself now — the text block a client reads
+	if res == "" {
+		t.Fatal("the edits changed the file, the diff must not be empty")
 	}
 
 	data, err := os.ReadFile(filepath.FromSlash(path))
@@ -277,8 +271,8 @@ func TestExecuteEditFileAppliesEditsBottomUp(t *testing.T) {
 	if string(data) != want {
 		t.Errorf("expected %q on disk, got %q", want, string(data))
 	}
-	if !strings.Contains(result.Diff, "+one\n") || !strings.Contains(result.Diff, "+five\n") {
-		t.Errorf("the diff must cover both edits, got %q", result.Diff)
+	if !strings.Contains(res, "+one\n") || !strings.Contains(res, "+five\n") {
+		t.Errorf("the diff must cover both edits, got %q", res)
 	}
 }
 
