@@ -554,12 +554,12 @@ func wholeNumber(n json.Number, name string) (int, error) {
 }
 
 // diffOp is one line of a diff script: " " = unchanged, "-" = removed from the
-// original, "+" = added by the new content. oldNo/newNo are the 1-based line
-// numbers in the two files (0 when the line does not exist there) — they let the
-// renderer recognise the last line of a file that has no trailing newline.
+// original, "+" = added by the new content. oldNo/newNo are the 1-based line numbers
+// in the two files (0 when the line does not exist there): the renderer takes the
+// text from the file the line belongs to, and the numbers are also what decides
+// where the "\ No newline at end of file" marker goes.
 type diffOp struct {
 	kind  string
-	line  string
 	oldNo int
 	newNo int
 }
@@ -577,9 +577,10 @@ type diffHunk struct {
 // default, which is also the unified-diff standard.
 const diffContext = 3
 
-// maxDiffCells caps the LCS table: above it the diff falls back to a single
-// whole-file replace hunk, which is still a correct diff, just not a minimal one.
-const maxDiffCells = 4 << 20
+// maxDiffEdits is the budget of the diff search: a change bigger than this is a
+// rewrite, and a rewrite is drawn as a single whole-file replace hunk, which is still
+// a correct diff, just not a minimal one.
+const maxDiffEdits = 1 << 12
 
 // GenerateGitDiff renders a git-style diff between two versions of the same file:
 // Index/===/---/+++ headers, @@ -old +new @@ hunk headers, and the
@@ -593,14 +594,11 @@ func GenerateGitDiff(path, oldContent, newContent string) string {
 	oldLines, oldFinal := splitLines(oldContent)
 	newLines, newFinal := splitLines(newContent)
 
-	ops := diffLines(oldLines, newLines)
+	// a line is the same line for the diff only if it also ends the same way, so the
+	// search runs on the keys and the text is taken from the two files when the answer
+	// is written
+	ops := normalizeScript(diffLines(matchKeys(oldLines, oldFinal), matchKeys(newLines, newFinal)))
 	hunks := groupHunks(ops)
-	if len(hunks) == 0 {
-		// the lines themselves are identical — only the trailing newline differs,
-		// and git reports exactly that as a one-line hunk with the marker
-		last := ops[len(ops)-1]
-		hunks = []diffHunk{{ops: []diffOp{last}, oldStart: last.oldNo, oldCount: 1, newStart: last.newNo, newCount: 1}}
-	}
 
 	var sb strings.Builder
 	sb.WriteString("Index: " + path + "\n")
@@ -611,14 +609,18 @@ func GenerateGitDiff(path, oldContent, newContent string) string {
 	for _, h := range hunks {
 		sb.WriteString(fmt.Sprintf("@@ -%d,%d +%d,%d @@\n", h.oldStart, h.oldCount, h.newStart, h.newCount))
 		for _, op := range h.ops {
-			noNewline := false
-			if op.oldNo == len(oldLines) && !oldFinal && op.kind != "+" {
-				noNewline = true
+			noNewline := (op.oldNo == len(oldLines) && !oldFinal && op.kind != "+") ||
+				(op.newNo == len(newLines) && !newFinal && op.kind != "-")
+
+			text := ""
+			switch op.kind {
+			case "+":
+				text = newLines[op.newNo-1]
+			default: // " " is the same text in both files, "-" is the original's
+				text = oldLines[op.oldNo-1]
 			}
-			if op.newNo == len(newLines) && !newFinal && op.kind != "-" {
-				noNewline = true
-			}
-			sb.WriteString(op.kind + op.line + "\n")
+
+			sb.WriteString(op.kind + text + "\n")
 			if noNewline {
 				sb.WriteString("\\ No newline at end of file\n")
 			}
@@ -628,58 +630,198 @@ func GenerateGitDiff(path, oldContent, newContent string) string {
 	return sb.String()
 }
 
-// diffLines produces the diff script by longest common subsequence (the classic
-// dynamic-programming form, which yields the same minimal edit script a line-based
-// diff tool produces). Above maxDiffCells it degrades to one whole-file replace.
-func diffLines(oldLines, newLines []string) []diffOp {
-	n, m := len(oldLines), len(newLines)
+// matchKeys returns how the diff sees every line: the lines that end with a newline
+// carry it in their key, so the last line of a file that has no trailing newline —
+// the one the marker is about — cannot pair with a line that does end with one.
+func matchKeys(lines []string, finalNL bool) []string {
+	keys := make([]string, len(lines))
+	for i := range lines {
+		keys[i] = lines[i]
+		if finalNL || i < len(lines)-1 {
+			keys[i] += "\n"
+		}
+	}
+	return keys
+}
 
-	if (n+1)*(m+1) > maxDiffCells {
-		ops := make([]diffOp, 0, n+m)
-		for i, l := range oldLines {
-			ops = append(ops, diffOp{kind: "-", line: l, oldNo: i + 1})
-		}
-		for i, l := range newLines {
-			ops = append(ops, diffOp{kind: "+", line: l, newNo: i + 1})
-		}
-		return ops
+// diffLines produces the diff script of the two files — the shortest edit script
+// (Myers' O((N+M)D) algorithm in its linear-space form, the search the line-based
+// diff tools run, so the script comes out the way theirs comes out). The common prefix
+// and the common suffix are unchanged lines by definition and are taken out of the
+// search first: that is what keeps a few edits in a big file a few hunks. A change
+// above maxDiffEdits degrades to one whole-file replace.
+func diffLines(oldKeys, newKeys []string) []diffOp {
+	n, m := len(oldKeys), len(newKeys)
+	ops := make([]diffOp, 0, n+m)
+
+	max := (n + m + 1) / 2
+	st := &myersState{
+		fwd:    make([]int, 2*max+3),
+		rev:    make([]int, 2*max+3),
+		off:    max + 1, // centres diagonal 0; the slack lets a step read k±1 at the edges
+		ops:    &ops,
+		budget: maxDiffEdits,
 	}
 
-	w := m + 1
-	dp := make([]int32, (n+1)*(m+1))
-	for i := n - 1; i >= 0; i-- {
-		for j := m - 1; j >= 0; j-- {
-			if oldLines[i] == newLines[j] {
-				dp[i*w+j] = dp[(i+1)*w+(j+1)] + 1
-			} else if dp[(i+1)*w+j] >= dp[i*w+j+1] {
-				dp[i*w+j] = dp[(i+1)*w+j]
+	myersWalk(oldKeys, newKeys, 0, n, 0, m, st)
+	if st.bailed {
+		return wholeFileOps(n, m)
+	}
+	return ops
+}
+
+// myersState carries the two frontiers of the search — allocated once for the whole
+// walk and reused by every level of the recursion — the line numbers of the answer,
+// and the edit budget.
+type myersState struct {
+	fwd    []int // furthest column reached on diagonal k (index k+off), from the start
+	rev    []int // the same measured from the end (mirrored coordinates)
+	off    int
+	ops    *[]diffOp
+	budget int
+	bailed bool
+}
+
+// myersWalk appends the edit script of a[lo:hi] against b[blo:bhi] to *st.ops,
+// dividing the range at a diagonal run of an optimal path (the middle snake) and
+// recursing on the two halves — the linear-space form of Myers' algorithm. A range
+// the budget cannot afford sets st.bailed; the caller then draws the file as one
+// whole-file change, so a half-written answer is fine.
+func myersWalk(a, b []string, lo, hi, blo, bhi int, st *myersState) {
+	if st.bailed {
+		return
+	}
+
+	// the common prefix is emitted at once, the common suffix after the core —
+	// trimming both is what keeps the search the size of the change, and it is what
+	// guarantees that the middle snake below splits the core into two smaller ones
+	for lo < hi && blo < bhi && a[lo] == b[blo] {
+		*st.ops = append(*st.ops, diffOp{kind: " ", oldNo: lo + 1, newNo: blo + 1})
+		lo++
+		blo++
+	}
+	suffixLo, suffixBlo := hi, bhi
+	for suffixLo > lo && suffixBlo > blo && a[suffixLo-1] == b[suffixBlo-1] {
+		suffixLo--
+		suffixBlo--
+	}
+
+	switch {
+	case lo == suffixLo && blo == suffixBlo:
+		// nothing is left between the two trims
+	case lo == suffixLo:
+		for j := blo; j < suffixBlo; j++ {
+			*st.ops = append(*st.ops, diffOp{kind: "+", newNo: j + 1})
+		}
+	case blo == suffixBlo:
+		for i := lo; i < suffixLo; i++ {
+			*st.ops = append(*st.ops, diffOp{kind: "-", oldNo: i + 1})
+		}
+	default:
+		x0, y0, x1, y1, ok := middleSnake(a, b, lo, suffixLo, blo, suffixBlo, st)
+		if !ok {
+			st.bailed = true
+			return
+		}
+		myersWalk(a, b, lo, x0, blo, y0, st)
+		for i, j := x0, y0; i < x1; i++ {
+			*st.ops = append(*st.ops, diffOp{kind: " ", oldNo: i + 1, newNo: j + 1})
+			j++
+		}
+		myersWalk(a, b, x1, suffixLo, y1, suffixBlo, st)
+	}
+
+	for i, j := suffixLo, suffixBlo; i < hi; i++ {
+		*st.ops = append(*st.ops, diffOp{kind: " ", oldNo: i + 1, newNo: j + 1})
+		j++
+	}
+}
+
+// middleSnake finds a diagonal run an optimal path through the core a[lo:hi] against
+// b[blo:bhi] passes through — Myers' MIDDLE_SNAKE. Both sides are non-empty and
+// differ at both ends (myersWalk guarantees that), so the run always splits the core
+// into two smaller ones. ok is false when the search reaches the budget without the
+// two frontiers overlapping.
+func middleSnake(a, b []string, lo, hi, blo, bhi int, st *myersState) (x0, y0, x1, y1 int, ok bool) {
+	n, m := hi-lo, bhi-blo
+	delta := n - m
+	odd := delta&1 != 0
+
+	// the depth the budget allows: an overlap at depth d means D = 2d-1 with an odd
+	// delta and D = 2d with an even one (D always has delta's parity), and the search
+	// never needs more than ceil((n+m)/2)
+	limit := (n + m + 1) / 2
+	depth := st.budget
+	if odd {
+		depth = (st.budget + 1) / 2
+	} else {
+		depth = st.budget / 2
+	}
+	if depth < limit {
+		limit = depth
+	}
+
+	// the frontiers are shared by every level of the recursion: only the seed slot is
+	// reset here, every other slot a depth reads was written by this same call
+	fwd, rev, off := st.fwd, st.rev, st.off
+	fwd[off+1] = 0
+	rev[off+1] = 0
+
+	for d := 0; d <= limit; d++ {
+		// forward, from the top-left: the furthest column reached on each diagonal of
+		// this parity, taking the step down (an insert) when the two tie
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || (k != d && fwd[off+k-1] < fwd[off+k+1]) {
+				x = fwd[off+k+1]
 			} else {
-				dp[i*w+j] = dp[i*w+j+1]
+				x = fwd[off+k-1] + 1
+			}
+			y := x - k
+			xStart, yStart := x, y
+			for x < n && y < m && a[lo+x] == b[blo+y] {
+				x++
+				y++
+			}
+			fwd[off+k] = x
+			if odd && k >= delta-(d-1) && k <= delta+(d-1) && x+rev[off+delta-k] >= n {
+				return lo + xStart, blo + yStart, lo + x, blo + y, true
+			}
+		}
+
+		// backward, from the bottom-right, in mirrored coordinates: u counts from the
+		// end of a, v from the end of b
+		for k := -d; k <= d; k += 2 {
+			var u int
+			if k == -d || (k != d && rev[off+k-1] < rev[off+k+1]) {
+				u = rev[off+k+1]
+			} else {
+				u = rev[off+k-1] + 1
+			}
+			v := u - k
+			uStart, vStart := u, v
+			for u < n && v < m && a[lo+n-u-1] == b[blo+m-v-1] {
+				u++
+				v++
+			}
+			rev[off+k] = u
+			if !odd && k >= delta-d && k <= delta+d && u+fwd[off+delta-k] >= n {
+				return lo + n - u, blo + m - v, lo + n - uStart, blo + m - vStart, true
 			}
 		}
 	}
+	return 0, 0, 0, 0, false
+}
 
+// wholeFileOps draws every line of the two files as a change — the shape the diff
+// takes when the change is bigger than the search budget.
+func wholeFileOps(n, m int) []diffOp {
 	ops := make([]diffOp, 0, n+m)
-	i, j := 0, 0
-	for i < n && j < m {
-		switch {
-		case oldLines[i] == newLines[j]:
-			ops = append(ops, diffOp{kind: " ", line: oldLines[i], oldNo: i + 1, newNo: j + 1})
-			i++
-			j++
-		case dp[(i+1)*w+j] >= dp[i*w+j+1]:
-			ops = append(ops, diffOp{kind: "-", line: oldLines[i], oldNo: i + 1})
-			i++
-		default:
-			ops = append(ops, diffOp{kind: "+", line: newLines[j], newNo: j + 1})
-			j++
-		}
+	for i := 1; i <= n; i++ {
+		ops = append(ops, diffOp{kind: "-", oldNo: i})
 	}
-	for ; i < n; i++ {
-		ops = append(ops, diffOp{kind: "-", line: oldLines[i], oldNo: i + 1})
-	}
-	for ; j < m; j++ {
-		ops = append(ops, diffOp{kind: "+", line: newLines[j], newNo: j + 1})
+	for j := 1; j <= m; j++ {
+		ops = append(ops, diffOp{kind: "+", newNo: j})
 	}
 	return ops
 }
@@ -736,4 +878,39 @@ func groupHunks(ops []diffOp) []diffHunk {
 		hunks = append(hunks, h)
 	}
 	return hunks
+}
+
+// normalizeScript puts every run of changes in the shape the diff tools write it
+// in: the lines removed from the original first, then the lines the new content
+// adds. A run of changes is a maximal block of changed lines, and the removals and
+// the additions of such a block are one change whatever their order in the script —
+// each op carries the number of the line it is about, and a patch reads its
+// consumption stream from the "-" and " " ops and its output stream from the "+" and
+// " " ones, so grouping them leaves both streams exactly as they were. git, GNU
+// diff and patch all write a change this way, so doing it makes the reply theirs.
+func normalizeScript(ops []diffOp) []diffOp {
+	out := make([]diffOp, 0, len(ops))
+	for i := 0; i < len(ops); {
+		if ops[i].kind == " " {
+			out = append(out, ops[i])
+			i++
+			continue
+		}
+		j := i
+		for j < len(ops) && ops[j].kind != " " {
+			j++
+		}
+		var dels, adds []diffOp
+		for _, op := range ops[i:j] {
+			if op.kind == "-" {
+				dels = append(dels, op)
+			} else {
+				adds = append(adds, op)
+			}
+		}
+		out = append(out, dels...)
+		out = append(out, adds...)
+		i = j
+	}
+	return out
 }

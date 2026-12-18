@@ -14,13 +14,16 @@ serves — 2026-11-28 (see section 19); `pidfile`, and the command line as the t
 precedence order — 2026-11-28 (see section 20); every tool in its own file — 2026-11-28 (see
 section 21); the TLS settings, `[server] tls_cert`/`tls_key` and the prefixed env names —
 2026-11-29 (see section 22); per-tool sections `[tool:<name>]` with `enable` and `echo`, and
-every tool spelling its own answer — 2026-12-07 (see section 23)
+every tool spelling its own answer — 2026-12-07 (see section 23); the diff of the file tool is
+minimal — the common prefix and the common suffix taken out of the search, the core searched
+by the linear-space form of Myers, the budget on the size of the change — 2026-12-18 (see
+section 24)
 
 Files audited (current structure): `src/server.go`, `src/tool_exec_shell.go`, `src/tool_edit_file.go`, `src/platform_linux.go`,
 `src/platform_darwin.go`, `src/platform_windows.go`, `src/platform_other.go`,
 `src/platform_freebsd.go`, `src/platform_netbsd.go`, `src/platform_openbsd.go`, `src/platform_dragonfly.go`, `src/syslog_unix.go`, `src/syslog_other.go`, `src/syslog_windows_stub.go`,
 `src/privdrop.go`, `src/privdrop_unix.go`, `src/privdrop_other.go`, `src/privdrop_windows_stub.go`, `src/pidfile.go`,
-`cmd/mcp-exec/main.go`, `tests/main_test.go`, `tests/edit_file_test.go`, `tests/platform_test.go`,
+`cmd/mcp-exec/main.go`, `tests/main_test.go`, `tests/edit_file_test.go`, `tests/edit_file_diff_test.go`, `tests/platform_test.go`,
 `tests/platform_bsd_test.go`, `tests/platform_linux_test.go`,
 `tests/platform_darwin_test.go`, `tests/platform_windows_test.go`,
 `tests/platform_unix_test.go`, `tests/tools_config_test.go`, `tests/server_info_test.go`, `tests/tool_names_test.go`, `tests/privdrop_test.go`, `tests/privdrop_unix_test.go`, `tests/pidfile_test.go`, `tests/tls_config_test.go`, `go.mod`, `Makefile`, `build.sh`, `install.sh`, `README.md`,
@@ -394,6 +397,8 @@ Decisions taken (documented in README):
 - the git standard: 3 lines of context, `@@ -old +new @@` with counters, 71 "=" in the header, the
   marker `\ No newline at end of file`; the LCS table stays under the `maxDiffCells` ceiling, above
   it — one whole-file hunk (the diff stays correct, just not minimal);
+  the search since section 24 takes the common prefix and the common suffix out of it
+  and budgets the change, not the table;
 - inside an allowed-root the diff header is a path relative to the root (as the reference server
   renders it), so the absolute host structure does not leak into the response;
 - `context` is an anchor: the given line of the original must contain the given text, otherwise the
@@ -1050,3 +1055,101 @@ direct call to `exec` is refused, a `shell` run answers with the results only, a
 timeout cut short says so under the exit code. With `echo = true` written for `exec`, the same
 call puts the command line back on top. The old spelling, tested with a config writing
 `[tools] exec = false`: not read, the tool keeps its default and its echo.
+
+---
+
+## 24. The diff of the file tool is minimal: a few edits, a few hunks (2026-12-18)
+
+The case that started it: a 5131-line file, four edits, and the answer was one hunk,
+`@@ -1,5131 +1,5156 @@` — the whole file redrawn for twenty-five lines of change. The tool did
+exactly what section 13 documented it doing: the search was the classic dynamic-programming form
+of the longest common subsequence, its table capped at `maxDiffCells = 4<<20` cells, and anything
+above the cap drawn as one whole-file replace. The case needs (5131+1)*(5156+1) ≈ 26.5M cells,
+six times the ceiling. The ceiling was on the wrong thing — it measured the table, and what is
+small here is the change.
+
+The search now, top down:
+
+- the common prefix and the common suffix are taken out first — they are unchanged lines by
+  definition — and only the core is searched. This is the standard optimization git and GNU diff
+  do, and it is what makes a few edits in a big file a few hunks: the reported case answers with
+  git's own four hunks, `@@ -133,7 +133,8 @@`, `@@ -716,7 +717,8 @@`, `@@ -1733,7 +1735,8 @@` and
+  `@@ -1766,7 +1769,8 @@`, and the four bodies are git's bodies, byte for byte;
+- the core is searched by Myers' algorithm in its linear-space form — the middle-snake recursion,
+  `O((N+M)D)` time and `O(N+M)` memory, where the old form needed `O(N*M)` of memory, which is
+  precisely what the ceiling was guarding;
+- the budget is on the change now: `maxDiffEdits = 1<<12` edits. A change above it is a rewrite,
+  and a rewrite is drawn as one whole-file replace — the degradation section 13 documented, kept
+  exactly as it was described, and now reached only by a change that really is a rewrite. Measured
+  here on a 20000-line file: a 2048-line block change — `D = 4096`, the budget itself — gives one
+  hunk of exactly the size git's own diff of the same pair has; a 2049-line one — `D = 4098` — is
+  over the budget and gives the whole file;
+- `matchKeys` gives the search the line as the file has it: a line that ends with a newline is not
+  the same line as the same text without one. The last line of a file with no trailing newline is
+  the line the `\ No newline at end of file` marker is about, and without the keys it paired with
+  an identical line that did end with a newline. The old code needed a special case for the
+  difference that touches the newline alone — identical lines, so no hunk, so a hand-made
+  one-line hunk — and what it produced was not a patch: `git apply` called it corrupt. The keys
+  cover the case in the ordinary flow, the special case is gone, and the shape that comes out is
+  the one real git draws, byte for byte, and `git apply` applies it;
+- `normalizeScript` puts every run of changes in the order the diff tools write them — the lines
+  removed from the original first, then the lines the new content adds. A run of changes is a
+  maximal block of changed lines, and its removals and its additions are one change whatever their
+  order in the script: every op carries the number of the line it is about, a patch reads its
+  consumption stream from the `-` and ` ` ops and its output stream from the `+` and ` ` ones, and
+  grouping them leaves both streams exactly as they were. git, GNU diff and `patch` all write a
+  change this way;
+- `diffOp` is a kind and two line numbers, without the text: the renderer takes the text from
+  `oldLines`/`newLines` by the number, which is what it already did for the marker — the op that
+  needs numbers is now the op that has them.
+
+Timings on this machine: the reported case, 453 µs; a 100000-line file with four edits, 19 ms; a
+change at the whole budget, 28 ms.
+
+`tests/edit_file_diff_test.go` (new) — four tests:
+
+- `TestGenerateGitDiffBigFileFewEdits` — the reported case: the four hunk headers, exactly the
+  ones real git reports for the same pair of files, and a reply the size of four hunks;
+- `TestGenerateGitDiffOverBudgetWholeFile` — above the budget, one whole-file hunk, and it applies;
+- `TestGenerateGitDiffMatchesGit` — the property test against real git: random files, random edits,
+  what the tool returns must apply with `git apply` onto the content it starts from and give back
+  exactly the content it promised, and must not be bigger than git's own diff of the same pair.
+  Run here (git 2.56.1): 194 cases checked, all 194 applied cleanly, none bigger than git's, 31
+  byte-identical to git's patch from the first hunk header on — the rest are tie-breaks, the same
+  minimal change drawn along another path of the same length, which is as much as a test can ask
+  of a search that is not git's own;
+- `TestGenerateGitDiffTrailingNewlineOnly` — the newline-only difference, byte for byte as git
+  draws it, and `git apply` applies it.
+
+Two differences from git are known and are not bugs:
+
+- the empty file. This tool counts an empty file as one empty line — that is the model its own
+  line-based edits use, `lineStart = 1` addressing it, section 13 — and git counts it as no lines
+  at all, so the numbers of a diff whose one side is an empty file are not git's: ours is
+  `@@ -1,1 +1,1 @@`, git's is `@@ -0,0 +1 @@`. What follows from it: a diff that *starts* from an
+  empty file is what `git apply` will not take — it reads the empty side as no lines and the hunk
+  asks it to delete one — while a diff that *ends* at one applies and produces the same content.
+  The property test skips both directions, as it skips what git has nothing to say about;
+- git puts the enclosing text line after the second `@@` (`@@ -133,7 +133,8 @@ line 132` on the
+  first hunk of the reported case); the tool writes the plain header README documents. The
+  numbers, the bodies and the markers are git's.
+
+Changed:
+
+- `src/tool_edit_file.go` — `diffLines` is the trimmed prefix/suffix plus the linear-space Myers
+  form (`myersWalk`, `middleSnake`, `wholeFileOps` added), `matchKeys` and `normalizeScript` added,
+  `maxDiffCells` replaced by `maxDiffEdits`, `diffOp.line` gone, the identical-lines special case
+  in `GenerateGitDiff` gone;
+- `tests/edit_file_diff_test.go` (new) — the four tests above;
+- `README.md` — the bullet in the `[tool:edit_file]` behaviour list;
+- AUDIT.md — section 24, the header list, the file list and a pointer from section 13.
+
+Build and tests were run on this machine (go1.27.4, freebsd/amd64): `go build ./...`,
+`go vet ./...` — no remarks; `go test ./...` — all 97 tests green, the four new ones among them,
+none skipped; `gofmt -l` — empty. Cross-target `go build` — windows/amd64, darwin/arm64,
+darwin/amd64, linux/amd64, linux/arm64, freebsd/amd64, freebsd/arm64, netbsd/amd64,
+openbsd/amd64, dragonfly/amd64 — all compile, and so do aix/ppc64 and solaris/amd64 (the build
+cache cleaned between the targets, the tmpfs this machine builds on is 1 GB). Checked end-to-end
+over stdio on this machine with the shipped `mcp-exec.ini`: the reported file with one edit, the
+tool called as `<server>-edit_file` — the answer is one 11-line hunk with git's numbers and git's
+body, and `git apply` takes it and gives back exactly what the tool wrote to the file.

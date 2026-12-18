@@ -497,6 +497,10 @@ directories. It runs on `name`.
   `@@ -old +new @@` hunk headers, git's three lines of context, and the
   `\ No newline at end of file` marker where git would put it; a call that turns out to
   change nothing answers `No modification`
+- the diff is minimal the way git's is: a few edits in a big file come back as a few
+  hunks with the same numbers git gives the same change — only a change bigger than
+  4096 edited lines is drawn as one whole-file replace, which stays a correct patch,
+  just not a minimal one
 - inside an allowed root the diff header shows the path relative to that root (as the
   reference server does), so the absolute layout of the server host is not leaked
 - a file that predominantly uses CRLF stays CRLF; mixed line endings are normalised to the
