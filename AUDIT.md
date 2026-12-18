@@ -1122,6 +1122,16 @@ change at the whole budget, 28 ms.
 - `TestGenerateGitDiffTrailingNewlineOnly` — the newline-only difference, byte for byte as git
   draws it, and `git apply` applies it.
 
+The git-facing tests name the git settings they depend on: both helpers run git through
+`gitCmd`, which pins `core.autocrlf` off. This came out of the first run of these tests on a
+Windows box — git for Windows defaults it to on, and with it on git rewrites LF files on the
+way in, so `git apply` answers with CRLF content and `git diff --no-index` reports a whole
+file as changed. It was git talking, not the diff: nothing about the tool's own answer
+changed, and the exact-shape assertions — the ones that do not call git — stayed green. The
+tests now speak to a git whose line endings are spelled out; reproduced here by forcing
+`core.autocrlf` on through the environment: red with the helpers as they were, green with
+`gitCmd`, and green both ways on this machine.
+
 Two differences from git are known and are not bugs:
 
 - the empty file. This tool counts an empty file as one empty line — that is the model its own
@@ -1141,7 +1151,9 @@ Changed:
   form (`myersWalk`, `middleSnake`, `wholeFileOps` added), `matchKeys` and `normalizeScript` added,
   `maxDiffCells` replaced by `maxDiffEdits`, `diffOp.line` gone, the identical-lines special case
   in `GenerateGitDiff` gone;
-- `tests/edit_file_diff_test.go` (new) — the four tests above;
+- `tests/edit_file_diff_test.go` (new) — the four tests above, and `gitCmd`: the tests that
+  compare against real git name the git settings they compare against, they do not inherit
+  whatever the machine happens to have (the note above);
 - `README.md` — the bullet in the `[tool:edit_file]` behaviour list;
 - AUDIT.md — section 24, the header list, the file list and a pointer from section 13.
 

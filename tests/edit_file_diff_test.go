@@ -32,8 +32,16 @@ func hunkHeaders(diff string) []string {
 // which is not an error here.
 func gitDiffOf(t *testing.T, oldPath, newPath string) string {
 	t.Helper()
-	out, _ := exec.Command("git", "diff", "--no-index", "--", oldPath, newPath).Output()
+	out, _ := gitCmd("diff", "--no-index", "--", oldPath, newPath).Output()
 	return string(out)
+}
+
+// gitCmd builds a git command with the settings that rewrite line endings pinned off:
+// a Windows install defaults core.autocrlf to on, and then git rewrites LF files on the
+// way in and reports a whole file as changed — that is the machine's git talking, not
+// the diff under test.
+func gitCmd(args ...string) *exec.Cmd {
+	return exec.Command("git", append([]string{"-c", "core.autocrlf=false"}, args...)...)
 }
 
 // gitApplies hands the diff to git apply in a directory that holds the file the diff
@@ -46,7 +54,7 @@ func gitApplies(t *testing.T, dir, name, before, diff, after string) bool {
 	if err := os.WriteFile(filepath.Join(dir, "patch.diff"), []byte(diff), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("git", "-C", dir, "apply", "patch.diff").CombinedOutput(); err != nil {
+	if out, err := gitCmd("-C", dir, "apply", "patch.diff").CombinedOutput(); err != nil {
 		t.Errorf("git apply failed: %v\n%s", err, out)
 		return false
 	}
