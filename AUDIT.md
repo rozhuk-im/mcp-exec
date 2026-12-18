@@ -17,7 +17,8 @@ section 21); the TLS settings, `[server] tls_cert`/`tls_key` and the prefixed en
 every tool spelling its own answer — 2026-12-07 (see section 23); the diff of the file tool is
 minimal — the common prefix and the common suffix taken out of the search, the core searched
 by the linear-space form of Myers, the budget on the size of the change — 2026-12-18 (see
-section 24)
+section 24); several edits in one call are numbered on the file as it was before the
+call, and the rule is now held by a property test of 400 cases — 2026-12-18 (see section 25)
 
 Files audited (current structure): `src/server.go`, `src/tool_exec_shell.go`, `src/tool_edit_file.go`, `src/platform_linux.go`,
 `src/platform_darwin.go`, `src/platform_windows.go`, `src/platform_other.go`,
@@ -1153,3 +1154,43 @@ cache cleaned between the targets, the tmpfs this machine builds on is 1 GB). Ch
 over stdio on this machine with the shipped `mcp-exec.ini`: the reported file with one edit, the
 tool called as `<server>-edit_file` — the answer is one 11-line hunk with git's numbers and git's
 body, and `git apply` takes it and gives back exactly what the tool wrote to the file.
+
+---
+
+## 25. The numbers of several edits in one call are the numbers of the original file (2026-12-18)
+
+Checked, not changed. Section 13 took the rule for `ApplyEdits`: the edits are validated against
+the original content and applied from the bottom upwards, so several edits can be listed in one
+call in any order. The rule, spelled out: every `lineStart`/`lineEnd` a caller writes is a line of
+the file as it was before the call, so an edit that changes the length of the file must not move
+the lines another edit is about. Applying from the bottom up is what guarantees it — the ranges are
+disjoint, so an edit applied earlier (lower down) cannot have touched a range above it. Nothing had
+said so in a test that could answer for the whole rule; now there is one.
+
+`tests/edit_file_test.go` — two tests:
+
+- `TestApplyEditsNumberAgainstTheOriginalFile` — the property test: 400 random files (LF, CRLF,
+  with and without a final newline), one to four non-overlapping edits each, the order the edits
+  arrive in shuffled, and the result compared with a reference written straight from the rule above
+  (walk the original lines, splice each replacement in at its own number). 400 cases, none off;
+- `TestEditFileMultipleEditsShift` — the same rule through the whole tool, with the shift in plain
+  view: the first edit inserts a line and moves everything under it down, the second is written for
+  line 5 of the file as it was before the call and must delete exactly that line, and the diff the
+  tool answers with covers both edits.
+
+What the check found about the code — nothing to fix, but worth recording:
+
+- `ApplyEdits` is exported and slices with the numbers it is given, so a range reaching past the
+  last line of the file panics on it (`slice bounds out of range`). Through the tool that cannot
+  happen: `validateEdits` refuses such an edit with `-32602` before anything is applied — the
+  comment on `ApplyEdits` says the ranges were validated against this content, and that is the
+  precondition the function rests on. The new test drives the tool to show exactly this, and a
+  caller of the exported helper from the tests has to feed it validated ranges.
+
+Changed: `tests/edit_file_test.go` — the two tests and the three imports they need; AUDIT.md —
+section 25 and the header list.
+
+Build and tests were run on this machine (go1.27.4, freebsd/amd64): `go build ./...`,
+`go vet ./...` — no remarks; `go test ./...` — all 99 tests green, the two new ones among them,
+none skipped; `gofmt -l` — empty. Cross-target `go build` — the twelve targets of section 24
+re-run, all compile (no source outside the tests was touched).

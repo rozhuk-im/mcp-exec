@@ -2,9 +2,12 @@ package mcpxec_test
 
 import (
 	"encoding/json"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -589,5 +592,188 @@ func TestEditFileSizeLimit(t *testing.T) {
 	text := toolFailureText(t, resp)
 	if !strings.Contains(text, "max_file_size") {
 		t.Errorf("the size limit must be reported to the caller, got %q", text)
+	}
+}
+
+// TestApplyEditsNumberAgainstTheOriginalFile is the property test of a call with
+// several edits: the numbers of every edit are the numbers of the ORIGINAL file, so
+// an edit that changes the length of the file must not move the lines another edit
+// is about. The reference is written straight from that rule — walk the original
+// lines, splice each replacement in at its own number — and the order the edits
+// arrive in is shuffled, because the order is not supposed to matter either.
+func TestApplyEditsNumberAgainstTheOriginalFile(t *testing.T) {
+	rng := rand.New(rand.NewSource(11))
+	alphabet := []string{"alpha", "beta", "", "delta", "epsilon"}
+	pick := func() string { return alphabet[rng.Intn(len(alphabet))] }
+
+	// refEdit is one edit as the caller states it: a range of the original file and
+	// the text that must stand there afterwards (empty = the range is deleted)
+	type refEdit struct {
+		start, end int
+		text       string
+	}
+
+	// modelLines are the lines as the tool counts them — a file that ends with a
+	// newline has one line per newline, not one more, and the line endings the file
+	// mostly uses are the ones it keeps
+	modelLines := func(content string) []string {
+		if content == "" {
+			return []string{""}
+		}
+		parts := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+		for i, p := range parts {
+			parts[i] = strings.TrimSuffix(p, "\r")
+		}
+		return parts
+	}
+
+	referenceApply := func(content string, edits []refEdit) string {
+		eol := "\n"
+		crlf := strings.Count(content, "\r\n")
+		if crlf > strings.Count(content, "\n")-crlf {
+			eol = "\r\n"
+		}
+		final := strings.HasSuffix(content, "\n")
+		lines := modelLines(content)
+
+		sorted := append([]refEdit(nil), edits...)
+		sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].start < sorted[j].start })
+
+		var out []string
+		cur := 1
+		for _, e := range sorted {
+			out = append(out, lines[cur-1:e.start-1]...)
+			if e.text != "" {
+				out = append(out, strings.Split(e.text, "\n")...)
+			}
+			cur = e.end + 1
+		}
+		out = append(out, lines[cur-1:]...)
+
+		res := strings.Join(out, eol)
+		if final && len(res) > 0 {
+			res += eol
+		}
+		return res
+	}
+
+	checked := 0
+	for iter := 0; iter < 400; iter++ {
+		eol := "\n"
+		if iter%3 == 0 {
+			eol = "\r\n"
+		}
+		n := 1 + rng.Intn(30)
+		base := make([]string, n)
+		for i := range base {
+			base[i] = pick()
+		}
+		final := iter%5 != 0
+		if !final && base[n-1] == "" {
+			// "...beta\n" is a file that ENDS with a newline, not a file whose last
+			// line is empty and has no newline — the generator must not mix them up
+			base[n-1] = "last"
+		}
+		content := strings.Join(base, eol)
+		if final {
+			content += eol
+		}
+		if len(modelLines(content)) != n {
+			t.Fatalf("iter %d: the generator and the tool disagree about %q", iter, content)
+		}
+
+		// one to four edits, all of them ranges of the original file (overlapping
+		// ones are refused by the tool, so they are not what this is about)
+		var planned []refEdit
+		for tries := 0; len(planned) < 1+rng.Intn(4) && tries < 25; tries++ {
+			s := 1 + rng.Intn(n)
+			e := s + rng.Intn(3)
+			if e > n {
+				e = n
+			}
+			overlap := false
+			for _, p := range planned {
+				if s <= p.end && p.start <= e {
+					overlap = true
+				}
+			}
+			if overlap {
+				continue
+			}
+			text := ""
+			switch rng.Intn(4) {
+			case 1:
+				text = pick()
+			case 2, 3:
+				k := 1 + rng.Intn(3)
+				var sb []string
+				for i := 0; i < k; i++ {
+					sb = append(sb, pick())
+				}
+				text = strings.Join(sb, "\n")
+			}
+			planned = append(planned, refEdit{start: s, end: e, text: text})
+		}
+		if len(planned) == 0 {
+			planned = append(planned, refEdit{start: 1, end: 1, text: "solo"})
+		}
+
+		shuffled := append([]refEdit(nil), planned...)
+		rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
+
+		edits := make([]mcpxec.LineEdit, len(shuffled))
+		for i, p := range shuffled {
+			edits[i] = mcpxec.LineEdit{
+				LineStart: json.Number(strconv.Itoa(p.start)),
+				LineEnd:   json.Number(strconv.Itoa(p.end)),
+				Text:      p.text,
+			}
+		}
+
+		got := mcpxec.ApplyEdits(content, edits)
+		want := referenceApply(content, planned)
+		checked++
+		if got != want {
+			t.Errorf("iter %d: content %q, the edits %v\nthe rule gives %q\nthe tool gives %q", iter, content, planned, want, got)
+		}
+	}
+	t.Logf("cases checked: %d", checked)
+}
+
+// TestEditFileMultipleEditsShift is the same rule driven through the whole tool, with
+// an edit that moves lines: the first edit inserts a line, so everything under it
+// shifts down, and the second edit is written for line 5 of the file as it was before
+// the call — it must still land on exactly that line.
+func TestEditFileMultipleEditsShift(t *testing.T) {
+	testFileConfig(t, nil, "", 0)
+	path := filepath.ToSlash(tempFile(t, t.TempDir(), "beta\nalpha\ndelta\nepsilon\ndelta\n"))
+
+	args := `{"path": "` + path + `", "edits": [{"lineStart": 2, "lineEnd": 4, "text": "alpha\nINSERTED"}, {"lineStart": 5, "lineEnd": 5, "text": ""}]}`
+	text := resultText(t, callEditFile(t, args))
+
+	data, err := os.ReadFile(filepath.FromSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "beta\nalpha\nINSERTED\n"
+	if string(data) != want {
+		t.Errorf("the file must be the original with both edits spliced in\nwant %q\ngot  %q", want, string(data))
+	}
+	if !strings.Contains(text, "+INSERTED\n") || !strings.Contains(text, "-delta\n") {
+		t.Errorf("the diff must show both edits, got\n%s", text)
+	}
+
+	// the numbers of an edit are the numbers of the file before the call, so a range
+	// reaching past its last line is bad input and nothing is written
+	resp := callEditFile(t, `{"path": "`+path+`", "edits": [{"lineStart": 1, "lineEnd": 1, "text": "x"}, {"lineStart": 4, "lineEnd": 4, "text": ""}]}`)
+	if resp.Error == nil {
+		t.Errorf("the ranges must be measured on the original file, got result %#v", resp.Result)
+	}
+	data, err = os.ReadFile(filepath.FromSlash(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != want {
+		t.Errorf("a rejected call must not touch the file, got %q", string(data))
 	}
 }
